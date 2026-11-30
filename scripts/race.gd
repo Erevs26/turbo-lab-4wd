@@ -3,6 +3,8 @@ extends Node2D
 
 const Track = preload("res://scripts/track.gd")
 const RaceCar = preload("res://scripts/race_car.gd")
+const BL = preload("res://scripts/build_logic.gd")
+const Catalog = preload("res://scripts/catalog.gd")
 
 const LAPS := 3
 const REWARDS := [300, 200, 120, 60]
@@ -56,14 +58,22 @@ func _ready() -> void:
 func _spawn_cars() -> void:
 	var grid := [[1, 0.0, 0], [0, 0.0, 0], [2, 0.0, 0], [1, -9.0, -1]]
 	var entries := [{"player": true}]
-	for b in Game.BOTS:
+	for b in Catalog.BOT_BUILDS:
 		entries.append(b)
+	var bot_circuit := {"errors": [], "warnings": [], "sensors": [], "power_scale": 1.0, "overvolt": false}
 	for k in entries.size():
 		var e: Dictionary = entries[k]
 		var c := RaceCar.new()
-		var eq: Dictionary
+		var b: Dictionary
+		var info: Dictionary
 		if e.has("player"):
-			eq = Game.equipped.duplicate()
+			b = Game.build
+			if BL.ready_info(b)["ready"]:
+				info = BL.compute(b)
+			else:
+				# Macchina non pronta (es. test automatico): usa una macchina di riserva
+				b = {"mounts": Catalog.BOT_BUILDS[2]["mounts"], "wires": []}
+				info = BL.compute(b, bot_circuit)
 			c.car_name = "Tu"
 			c.color = Game.body_color
 			c.is_player = true
@@ -71,12 +81,13 @@ func _spawn_cars() -> void:
 			c.personality = "tecnico"
 			player = c
 		else:
-			eq = Game.bot_equipped(e)
+			b = {"mounts": e["mounts"], "wires": []}
+			info = BL.compute(b, bot_circuit)
 			c.car_name = e["name"]
 			c.color = Color.html(e["color"])
 			c.personality = e["personality"]
 			c.use_brain = true
-		c.setup(track, eq, Game.compute(eq))
+		c.setup(track, BL.race_visual(b), info)
 		var g: Array = grid[k]
 		c.lane = float(g[0])
 		c.lane_target = g[0]

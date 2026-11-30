@@ -72,6 +72,11 @@ jobs:
       - name: Importa risorse
         run: timeout 300 "$GODOT" --headless --import || true
 
+      - name: Test automatico, montaggio e circuito
+        run: |
+          "$GODOT" --headless -s res://tools/test_build.gd 2>&1 | tee build-test.txt
+          grep -q "Risultato: 0 falliti" build-test.txt
+
       - name: Test automatico, gara completa con pilota automatico
         run: |
           timeout 300 "$GODOT" --headless res://scenes/race.tscn --fixed-fps 60 -- --autoplay 2>&1 | tee test-output.txt

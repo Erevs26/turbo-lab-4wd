@@ -24,8 +24,11 @@ Apri `project.godot` con Godot 4.7 e premi F5.
 
 ## Struttura
 
-- `scripts/game.gd`: catalogo pezzi, statistiche, salvataggio
-- `scripts/workshop.gd`, `scripts/car_model.gd`: officina 3D
-- `scripts/track.gd`: pista a tre corsie
-- `scripts/race_car.gd`: fisica della macchina e cervello dei bot
-- `scripts/race.gd`: gara, comandi touch, classifica
+- `scripts/catalog.gd`: telai con i punti di aggancio e pezzi con schede tecniche
+- `scripts/build_logic.gd`: montaggio, baricentro, fisica e controllo del circuito
+- `scripts/guide.gd`: manuale passo per passo (livelli Apprendista, Tecnico, Ingegnere)
+- `scripts/workshop.gd`: officina (montaggio, cablaggio, carrozzeria, analisi)
+- `scripts/wiring_view.gd`, `scripts/analysis_view.gd`: cablaggio e strumenti di analisi
+- `scripts/mesh_kit.gd`, `scripts/part_models.gd`: modelli 3D generati dal codice
+- `scripts/track.gd`, `scripts/race_car.gd`, `scripts/race.gd`: gara
+- `tools/test_build.gd`: test automatico di montaggio e circuito
