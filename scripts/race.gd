@@ -1,0 +1,396 @@
+extends Node2D
+## Gara: 3 giri contro 3 bot. Comandi touch multipli e tastiera.
+
+const Track = preload("res://scripts/track.gd")
+const RaceCar = preload("res://scripts/race_car.gd")
+
+const LAPS := 3
+const REWARDS := [300, 200, 120, 60]
+
+var track: Track
+var cars: Array = []
+var player: RaceCar
+var cam: Camera2D
+var t := 0.0
+var phase := 0   # 0 conto alla rovescia, 1 gara, 2 finita
+var countdown := 3.5
+var finish_order: Array = []
+var end_timer := -1.0
+var autoplay := false
+var msg_timer := 0.0
+
+# HUD
+var hud: CanvasLayer
+var pos_label: Label
+var lap_label: Label
+var time_label: Label
+var msg_label: Label
+var batt_bar: ProgressBar
+var speed_bar: ProgressBar
+var minimap: Minimap
+var btn_boost: HudButton
+var btn_brake: HudButton
+var btn_cheer: HudButton
+var btn_special: HudButton
+var btn_left: HudButton
+var btn_right: HudButton
+
+
+func _ready() -> void:
+	autoplay = OS.get_cmdline_user_args().has("--autoplay")
+	track = Track.new()
+	track.build()
+	add_child(track)
+	_spawn_cars()
+	cam = Camera2D.new()
+	cam.zoom = Vector2(0.95, 0.95)
+	cam.position_smoothing_enabled = true
+	cam.position_smoothing_speed = 6.0
+	add_child(cam)
+	cam.position = player.position
+	_build_hud()
+	get_viewport().size_changed.connect(_layout_hud)
+	_layout_hud()
+
+
+func _spawn_cars() -> void:
+	var grid := [[1, 0.0, 0], [0, 0.0, 0], [2, 0.0, 0], [1, -9.0, -1]]
+	var entries := [{"player": true}]
+	for b in Game.BOTS:
+		entries.append(b)
+	for k in entries.size():
+		var e: Dictionary = entries[k]
+		var c := RaceCar.new()
+		var eq: Dictionary
+		if e.has("player"):
+			eq = Game.equipped.duplicate()
+			c.car_name = "Tu"
+			c.color = Game.body_color
+			c.is_player = true
+			c.use_brain = autoplay
+			c.personality = "tecnico"
+			player = c
+		else:
+			eq = Game.bot_equipped(e)
+			c.car_name = e["name"]
+			c.color = Color.html(e["color"])
+			c.personality = e["personality"]
+			c.use_brain = true
+		c.setup(track, eq, Game.compute(eq))
+		var g: Array = grid[k]
+		c.lane = float(g[0])
+		c.lane_target = g[0]
+		c.idx = fposmod(float(g[1]), track.n)
+		c.lap = g[2]
+		add_child(c)
+		c.update_visual()
+		cars.append(c)
+	# Il giocatore disegnato sopra gli altri
+	move_child(player, -1)
+
+
+func _physics_process(delta: float) -> void:
+	msg_timer -= delta
+	if msg_timer <= 0.0 and phase == 1:
+		msg_label.text = ""
+	if phase == 0:
+		countdown -= delta
+		var n := ceili(countdown)
+		msg_label.text = str(n) if n <= 3 and n > 0 else ""
+		if countdown <= 0.0:
+			phase = 1
+			_show_msg("VIA!", 1.0)
+		_update_view(delta)
+		return
+
+	t += delta
+	if not player.use_brain:
+		player.push_input(t, Input.is_action_pressed("boost"), Input.is_action_pressed("brake"))
+		if Input.is_action_just_pressed("lane_left"):
+			player.request_lane(-1)
+		if Input.is_action_just_pressed("lane_right"):
+			player.request_lane(1)
+		if Input.is_action_just_pressed("cheer"):
+			player.cheer()
+		if Input.is_action_just_pressed("special"):
+			player.use_special()
+	for c in cars:
+		if c.use_brain:
+			c.think(t, cars)
+	for c in cars:
+		var was_out: bool = c.state == RaceCar.State.OUT
+		c.sim(delta, t, cars)
+		if c == player:
+			if not was_out and c.state == RaceCar.State.OUT:
+				_show_msg("FUORI PISTA!\n" + c.last_msg, 1.5)
+			elif c.last_msg.ends_with("!") and c.state == RaceCar.State.RUN and c.special_t > 0.0 and msg_timer <= 0.0:
+				_show_msg(c.last_msg, 1.2)
+				c.last_msg = ""
+		if c.state != RaceCar.State.FINISHED and c.lap >= LAPS:
+			c.state = RaceCar.State.FINISHED
+			c.finish_time = t
+			finish_order.append(c)
+			if c == player:
+				_show_msg("TRAGUARDO! %d°" % finish_order.size(), 3.0)
+				end_timer = 5.0
+	if end_timer > 0.0:
+		end_timer -= delta
+		if end_timer <= 0.0 or finish_order.size() == cars.size():
+			_end_race()
+	_update_view(delta)
+
+
+func _show_msg(text: String, dur: float) -> void:
+	msg_label.text = text
+	msg_timer = dur
+
+
+func _ranking() -> Array:
+	var rest := cars.filter(func(c): return not finish_order.has(c))
+	rest.sort_custom(func(a, b): return a.progress() > b.progress())
+	return finish_order + rest
+
+
+func _update_view(_delta: float) -> void:
+	for c in cars:
+		c.update_visual()
+	var fwd := Vector2.from_angle(track.angle_at(player.idx))
+	cam.position = player.position + fwd * 140.0
+	# HUD
+	var rank := _ranking()
+	pos_label.text = "%d° / %d" % [rank.find(player) + 1, cars.size()]
+	lap_label.text = "Giro %d / %d" % [clampi(player.lap + 1, 1, LAPS), LAPS]
+	time_label.text = "%.1f s" % t
+	batt_bar.value = player.battery * 100.0
+	speed_bar.value = player.v / (player.vmax * 1.45) * 100.0
+	btn_special.fill = player.gauge
+	btn_special.text = Game.STYLES[player.style]["special"] if player.gauge >= 1.0 else "MOSSA"
+	var near_changer := track.next_zone(floori(player.idx), Track.Zone.CHANGER, 90) >= 0
+	btn_left.visible = near_changer
+	btn_right.visible = near_changer
+	minimap.queue_redraw()
+
+
+func _end_race() -> void:
+	if phase == 2:
+		return
+	phase = 2
+	var rank := _ranking()
+	var place := rank.find(player)
+	var reward: int = REWARDS[place]
+	if not autoplay:
+		Game.add_credits(reward)
+	if autoplay:
+		for k in rank.size():
+			var c = rank[k]
+			print("%d. %s  tempo=%.1f  uscite=%d  batteria=%.2f" % [k + 1, c.car_name, c.finish_time, c.out_count, c.battery])
+		get_tree().quit()
+		return
+	_show_results(rank, reward)
+
+
+# ---------------------------------------------------------------- HUD
+
+func _label(size: int) -> Label:
+	var l := Label.new()
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_outline_color", Color.BLACK)
+	l.add_theme_constant_override("outline_size", 6)
+	hud.add_child(l)
+	return l
+
+
+func _build_hud() -> void:
+	hud = CanvasLayer.new()
+	add_child(hud)
+	var th := Game.get_theme()
+	pos_label = _label(44)
+	lap_label = _label(24)
+	time_label = _label(20)
+	msg_label = _label(64)
+	msg_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	msg_label.add_theme_color_override("font_color", Color("ffd23f"))
+
+	batt_bar = ProgressBar.new()
+	batt_bar.theme = th
+	batt_bar.show_percentage = false
+	batt_bar.size = Vector2(220, 16)
+	var fill := Game._box(Color("6ee07a"), 6, 0)
+	batt_bar.add_theme_stylebox_override("fill", fill)
+	hud.add_child(batt_bar)
+	speed_bar = ProgressBar.new()
+	speed_bar.theme = th
+	speed_bar.show_percentage = false
+	speed_bar.size = Vector2(220, 16)
+	hud.add_child(speed_bar)
+	var bl := _label(14)
+	bl.text = "BATTERIA"
+	bl.name = "BattLabel"
+	var sl := _label(14)
+	sl.text = "VELOCITÀ"
+	sl.name = "SpeedLabel"
+
+	minimap = Minimap.new()
+	minimap.race = self
+	hud.add_child(minimap)
+
+	btn_brake = _hud_button("FRENA", "brake", Vector2(190, 150), Color("e53935"))
+	btn_boost = _hud_button("SPINTA", "boost", Vector2(190, 150), Color("2ecc71"))
+	btn_cheer = _hud_button("TIFO!", "cheer", Vector2(130, 110), Color("1e88e5"))
+	btn_special = _hud_button("MOSSA", "special", Vector2(150, 110), Color("ff8a1f"))
+	btn_left = _hud_button("◄ CORSIA", "lane_left", Vector2(150, 70), Color("8e44ad"))
+	btn_right = _hud_button("CORSIA ►", "lane_right", Vector2(150, 70), Color("8e44ad"))
+
+	var quit := Button.new()
+	quit.theme = th
+	quit.text = "Esci"
+	quit.name = "QuitButton"
+	quit.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
+	hud.add_child(quit)
+
+
+func _hud_button(text: String, action: String, size: Vector2, col: Color) -> HudButton:
+	var b := HudButton.new()
+	b.setup(text, action, size, col)
+	hud.add_child(b)
+	return b
+
+
+func _layout_hud() -> void:
+	var vs := get_viewport().get_visible_rect().size
+	pos_label.position = Vector2(24, 12)
+	lap_label.position = Vector2(26, 70)
+	time_label.position = Vector2(26, 102)
+	msg_label.position = Vector2(0, vs.y * 0.28)
+	msg_label.size = Vector2(vs.x, 160)
+	var cx := vs.x * 0.5 - 110
+	hud.get_node("BattLabel").position = Vector2(cx, 8)
+	batt_bar.position = Vector2(cx, 28)
+	hud.get_node("SpeedLabel").position = Vector2(cx, 46)
+	speed_bar.position = Vector2(cx, 66)
+	minimap.position = Vector2(vs.x - 250, 16)
+	hud.get_node("QuitButton").position = Vector2(vs.x - 340, 18)
+	btn_brake.position = Vector2(24 + 95, vs.y - 24 - 75)
+	btn_cheer.position = Vector2(24 + 190 + 20 + 65, vs.y - 24 - 55)
+	btn_boost.position = Vector2(vs.x - 24 - 95, vs.y - 24 - 75)
+	btn_special.position = Vector2(vs.x - 24 - 190 - 20 - 75, vs.y - 24 - 55)
+	btn_left.position = Vector2(vs.x * 0.5 - 85, vs.y - 24 - 35)
+	btn_right.position = Vector2(vs.x * 0.5 + 85, vs.y - 24 - 35)
+
+
+func _show_results(rank: Array, reward: int) -> void:
+	var panel := PanelContainer.new()
+	panel.theme = Game.get_theme()
+	hud.add_child(panel)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 10)
+	panel.add_child(v)
+	var title := Label.new()
+	title.text = "CLASSIFICA"
+	title.add_theme_font_size_override("font_size", 36)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(title)
+	for k in rank.size():
+		var c = rank[k]
+		var row := Label.new()
+		var tm: String = ("%.1f s" % c.finish_time) if c.finish_time > 0.0 else "non arrivato"
+		row.text = "%d°  %s   %s   uscite di pista: %d" % [k + 1, c.car_name, tm, c.out_count]
+		row.add_theme_font_size_override("font_size", 24)
+		if c == player:
+			row.add_theme_color_override("font_color", Color("ffd23f"))
+		v.add_child(row)
+	var rw := Label.new()
+	rw.text = "+%d crediti  (totale %d)" % [reward, Game.credits]
+	rw.add_theme_color_override("font_color", Color("6ee07a"))
+	rw.add_theme_font_size_override("font_size", 26)
+	rw.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(rw)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 16)
+	h.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_child(h)
+	for pair in [["OFFICINA", "res://scenes/workshop.tscn"], ["RIGIOCA", "res://scenes/race.tscn"]]:
+		var b := Button.new()
+		b.text = pair[0]
+		b.custom_minimum_size = Vector2(200, 56)
+		var path: String = pair[1]
+		b.pressed.connect(func(): get_tree().change_scene_to_file(path))
+		h.add_child(b)
+	await get_tree().process_frame
+	var vs := get_viewport().get_visible_rect().size
+	panel.position = (vs - panel.size) * 0.5
+	for b in [btn_boost, btn_brake, btn_cheer, btn_special, btn_left, btn_right]:
+		b.visible = false
+
+
+# ---------------------------------------------------------------- classi HUD
+
+## Pulsante touch multi-dito (funziona anche con il mouse e la tastiera).
+class HudButton extends Node2D:
+	var size := Vector2(180, 140)
+	var text := ""
+	var action := ""
+	var col := Color.WHITE
+	var fill := 0.0
+	var tsb: TouchScreenButton
+
+	func setup(p_text: String, p_action: String, p_size: Vector2, p_col: Color) -> void:
+		text = p_text
+		action = p_action
+		size = p_size
+		col = p_col
+		tsb = TouchScreenButton.new()
+		var sh := RectangleShape2D.new()
+		sh.size = size
+		tsb.shape = sh
+		tsb.action = action
+		tsb.visibility_mode = TouchScreenButton.VISIBILITY_ALWAYS
+		add_child(tsb)
+
+	func _process(_d: float) -> void:
+		queue_redraw()
+
+	func _draw() -> void:
+		var pressed := Input.is_action_pressed(action)
+		var r := Rect2(-size * 0.5, size)
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(col, 0.55 if pressed else 0.32)
+		sb.border_color = Color(col.lightened(0.3), 0.9)
+		sb.set_border_width_all(3)
+		sb.set_corner_radius_all(18)
+		draw_style_box(sb, r)
+		if fill > 0.0:
+			var fr := Rect2(r.position + Vector2(0, r.size.y * (1.0 - fill)), Vector2(r.size.x, r.size.y * fill))
+			draw_rect(fr.grow(-4), Color(1, 0.85, 0.2, 0.55 if fill >= 1.0 else 0.3))
+		var font := ThemeDB.fallback_font
+		var fs := 26 if size.y > 100 else 20
+		draw_string_outline(font, Vector2(-size.x * 0.5, fs * 0.35), text, HORIZONTAL_ALIGNMENT_CENTER, size.x, fs, 6, Color.BLACK)
+		draw_string(font, Vector2(-size.x * 0.5, fs * 0.35), text, HORIZONTAL_ALIGNMENT_CENTER, size.x, fs, Color.WHITE)
+
+
+## Mini mappa della pista con la posizione delle macchine.
+class Minimap extends Node2D:
+	var race
+	const W := 230.0
+	const H := 160.0
+
+	func _draw() -> void:
+		var tr = race.track
+		var mn := Vector2(1e9, 1e9)
+		var mx := Vector2(-1e9, -1e9)
+		for p in tr.center:
+			mn = mn.min(p)
+			mx = mx.max(p)
+		var sc := minf((W - 20) / (mx.x - mn.x), (H - 20) / (mx.y - mn.y))
+		var off := Vector2(10, 10) - mn * sc
+		draw_rect(Rect2(0, 0, W, H), Color(0, 0, 0, 0.45))
+		var pts := PackedVector2Array()
+		for k in range(0, tr.n, 4):
+			pts.append(tr.center[k] * sc + off)
+		pts.append(pts[0])
+		draw_polyline(pts, Color(1, 1, 1, 0.8), 3.0)
+		for c in race.cars:
+			var p: Vector2 = tr.pos_at(c.lane, c.idx) * sc + off
+			draw_circle(p, 7.0 if c.is_player else 5.0, c.color)
+			if c.is_player:
+				draw_arc(p, 8.0, 0, TAU, 16, Color.WHITE, 2.0)

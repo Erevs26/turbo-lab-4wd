@@ -1,0 +1,92 @@
+extends Control
+## Menu principale con sfondo in stile disegno tecnico.
+
+func _ready() -> void:
+	theme = Game.get_theme()
+	var box := VBoxContainer.new()
+	box.set_anchors_preset(Control.PRESET_CENTER)
+	box.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	box.grow_vertical = Control.GROW_DIRECTION_BOTH
+	box.add_theme_constant_override("separation", 16)
+	add_child(box)
+
+	var title := Label.new()
+	title.text = "TURBO LAB 4WD"
+	title.add_theme_font_size_override("font_size", 64)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(title)
+
+	var sub := Label.new()
+	sub.text = "Costruisci. Programma. Gareggia."
+	sub.add_theme_font_size_override("font_size", 24)
+	sub.add_theme_color_override("font_color", Color("9fc3e8"))
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(sub)
+
+	var spacer := Control.new()
+	spacer.custom_minimum_size.y = 24
+	box.add_child(spacer)
+
+	_add_button(box, "OFFICINA", func(): get_tree().change_scene_to_file("res://scenes/workshop.tscn"))
+	_add_button(box, "GARA", func(): get_tree().change_scene_to_file("res://scenes/race.tscn"))
+	if OS.get_name() != "Android" and OS.get_name() != "iOS":
+		_add_button(box, "ESCI", func(): get_tree().quit())
+
+	var credits := Label.new()
+	credits.text = "Crediti: %d" % Game.credits
+	credits.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	credits.add_theme_color_override("font_color", Color("ffd23f"))
+	credits.add_theme_font_size_override("font_size", 24)
+	credits.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	credits.position = Vector2(-220, 20)
+	add_child(credits)
+
+	var version := Label.new()
+	version.text = "Prototipo 0.1"
+	version.add_theme_font_size_override("font_size", 14)
+	version.add_theme_color_override("font_color", Color(1, 1, 1, 0.4))
+	version.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	version.position -= Vector2(130, 30)
+	add_child(version)
+
+
+func _add_button(parent: Control, text: String, cb: Callable) -> void:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(320, 64)
+	b.add_theme_font_size_override("font_size", 28)
+	b.pressed.connect(cb)
+	parent.add_child(b)
+
+
+func _draw() -> void:
+	var r := get_rect()
+	draw_rect(Rect2(Vector2.ZERO, r.size), Color("1b4f8a"))
+	var fine := Color(1, 1, 1, 0.06)
+	var bold := Color(1, 1, 1, 0.14)
+	var x := 0.0
+	var i := 0
+	while x < r.size.x:
+		draw_line(Vector2(x, 0), Vector2(x, r.size.y), bold if i % 5 == 0 else fine, 1.0)
+		x += 32.0
+		i += 1
+	var y := 0.0
+	i = 0
+	while y < r.size.y:
+		draw_line(Vector2(0, y), Vector2(r.size.x, y), bold if i % 5 == 0 else fine, 1.0)
+		y += 32.0
+		i += 1
+	# Sagoma tecnica della macchina sullo sfondo
+	var c := r.size * Vector2(0.5, 0.82)
+	var line := Color(1, 1, 1, 0.25)
+	var body := PackedVector2Array([c + Vector2(-260, 30), c + Vector2(-230, -20), c + Vector2(120, -30), c + Vector2(260, 0), c + Vector2(260, 30), c + Vector2(-260, 30)])
+	draw_polyline(body, line, 2.0)
+	draw_arc(c + Vector2(-150, 34), 34, 0, TAU, 32, line, 2.0)
+	draw_arc(c + Vector2(160, 34), 34, 0, TAU, 32, line, 2.0)
+	draw_line(c + Vector2(-260, 90), c + Vector2(260, 90), line, 1.0)
+	draw_string(ThemeDB.fallback_font, c + Vector2(-20, 110), "520 mm", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, line)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_RESIZED:
+		queue_redraw()

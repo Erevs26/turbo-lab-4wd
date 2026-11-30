@@ -1,0 +1,18 @@
+# Godot: cache e file generati
+.godot/
+/android/
+*.import.tmp
+
+# Build locali
+build/
+*.apk
+*.aab
+
+# Credenziali e chiavi (mai su GitHub)
+*.keystore
+*.jks
+export_credentials.cfg
+
+# Sistema
+.DS_Store
+Thumbs.db
