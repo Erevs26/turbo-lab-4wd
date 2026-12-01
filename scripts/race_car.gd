@@ -3,7 +3,7 @@ extends Node2D
 
 const Track = preload("res://scripts/track.gd")
 
-enum State { RUN, OUT, FINISHED }
+enum State { RUN, OUT, FINISHED, BROKEN }
 
 const BRAKE_DECEL := 750.0
 const COAST_DECEL := 220.0
@@ -54,6 +54,17 @@ var finish_time := -1.0
 var last_msg := ""
 var cheer_cd := 0.0
 
+# Guasti ed effetti elettrici (dai consigli del meccanico)
+var fx: Dictionary = {}
+var heat := 0.0          # temperatura della scheda motore, 1 = protezione
+var heat_cut := false
+var motor_wear := 0.0
+var esc_wear := 0.0
+var glitch_t := 0.0
+var glitch_cd := 6.0
+var alert := ""          # messaggio da mostrare subito (guasti)
+var events := {}         # cosa è successo, per il commento del meccanico
+
 var history: Array = []
 var brain_boost := false
 var brain_brake := false
@@ -75,6 +86,11 @@ func setup(p_track: Track, p_eq: Dictionary, info: Dictionary) -> void:
 	# una carica dura una gara intera; le batterie migliori arrivano con più margine
 	capacity = 55.0 + 1.1 * stats["autonomy"]
 	delay = 0.42 - 0.0034 * stats["react"]
+	fx = info.get("effects", {})
+	if float(fx.get("chip_glitch", 0.0)) > 0.0:
+		delay += 0.1 * float(fx["chip_glitch"])
+	if float(fx.get("sag", 0.0)) > 1.0:
+		draw_mult *= 1.0 + (float(fx["sag"]) - 1.0) * 0.6
 	out_penalty = 2.0 - 0.01 * stats["rob"]
 	wing = eq.get("alettone", "a_none")
 	match eq.get("gomme", "w_std"):
@@ -154,6 +170,10 @@ func sim(dt: float, now: float, cars: Array) -> void:
 			slip = 0.0
 			airborne = false
 		return
+	if state == State.BROKEN:
+		v = move_toward(v, 0.0, 260.0 * dt)
+		_advance(v * dt)
+		return
 	if state == State.FINISHED:
 		v = move_toward(v, 120.0, 300.0 * dt)
 		_advance(v * dt)
@@ -167,7 +187,9 @@ func sim(dt: float, now: float, cars: Array) -> void:
 	var zone := track.zone_at(i)
 
 	# Velocità obiettivo
-	var bf := 0.68 + 0.32 * clampf(battery / 0.3, 0.0, 1.0)
+	var sag_lvl := 0.5 if float(fx.get("sag", 0.0)) > 1.0 else 0.3
+	var bf := 0.68 + 0.32 * clampf(battery / sag_lvl, 0.0, 1.0)
+	bf *= _faults(dt, boost)
 	var target := vmax * bf
 	if boost:
 		target *= 1.17
@@ -282,6 +304,61 @@ func risk() -> float:
 	return r
 
 
+## Guasti elettrici: restituisce quanta potenza arriva al motore (1 = tutta).
+func _faults(dt: float, boost: bool) -> float:
+	if fx.is_empty():
+		return 1.0
+	var pf := 1.0
+	var load := clampf(v / maxf(vmax, 1.0), 0.0, 1.3) * (1.4 if boost else 1.0)
+	# scheda che scalda: arrivata al massimo va in protezione e taglia la potenza
+	var h: float = fx.get("esc_heat", 0.0)
+	if h > 1.0:
+		if heat_cut:
+			heat -= dt * 0.12
+			pf *= 0.55
+			if heat < 0.55:
+				heat_cut = false
+		else:
+			heat = clampf(heat + dt * (load * (h - 1.0) * 0.35 - 0.04), 0.0, 1.0)
+			if heat >= 1.0:
+				heat_cut = true
+				events["overheat"] = int(events.get("overheat", 0)) + 1
+				alert = "SCHEDA ROVENTE!\nPotenza ridotta"
+	# troppa tensione: motore o scheda si consumano e possono bruciarsi
+	var mb: float = fx.get("motor_burn", 0.0)
+	if mb > 0.0:
+		motor_wear += dt * mb * 0.08 * load * (2.0 if boost else 1.0)
+		if motor_wear >= 1.0:
+			_break("motor", "MOTORE BRUCIATO!")
+			return 0.0
+	var eb: float = fx.get("esc_burn", 0.0)
+	if eb > 0.0:
+		esc_wear += dt * eb * 0.13 * load * (2.0 if boost else 1.0)
+		if esc_wear >= 1.0:
+			_break("esc", "SCHEDA BRUCIATA!")
+			return 0.0
+	# chip alimentato male: ogni tanto si blocca per un attimo
+	var g: float = fx.get("chip_glitch", 0.0)
+	if g > 0.0:
+		if glitch_t > 0.0:
+			glitch_t -= dt
+			return 0.0
+		glitch_cd -= dt
+		if glitch_cd <= 0.0:
+			glitch_cd = randf_range(6.0, 10.0) / g
+			glitch_t = 0.45
+			events["glitch"] = int(events.get("glitch", 0)) + 1
+			alert = "CHIP BLOCCATO!"
+	return pf
+
+
+func _break(what: String, msg: String) -> void:
+	state = State.BROKEN
+	events[what + "_burned"] = true
+	alert = msg + "\nGara finita"
+	slip = 0.0
+
+
 func _advance(d: float) -> void:
 	while d > 0.0:
 		var i := floori(idx)
@@ -316,6 +393,8 @@ func _course_out(msg: String) -> void:
 	out_total = 1.0
 	out_timer = out_penalty
 	last_msg = msg
+	var ek := "out_jump" if msg.begins_with("Atterraggio") else "out_curve"
+	events[ek] = int(events.get(ek, 0)) + 1
 	var i := floori(idx) % track.n
 	var fwd := Vector2.from_angle(track.angle_at(idx))
 	var side := -track.normals[i] * track.curv_sign[i]

@@ -1,15 +1,21 @@
 extends SceneTree
 ## Scrive un salvataggio dimostrativo (macchina completa o a metà) per provare l'officina.
-## Uso: godot --headless -s res://tools/demo_save.gd -- full|half|clear [body=bo_drop] [motor=mo_turbo]
+## Uso: godot --headless -s res://tools/demo_save.gd -- full|half|clear [body=bo_drop] [motor=mo_turbo] [batt=ba_lipo2s] [esc=es_mini]
 const BL = preload("res://scripts/build_logic.gd")
 
 func _init() -> void:
 	var mode := "half"
 	var body := "bo_wedge"
 	var motor := "mo_base"
+	var batt := "ba_aa_alk"
+	var esc := "es_3a"
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("body="):
 			body = a.substr(5)
+		elif a.begins_with("batt="):
+			batt = a.substr(5)
+		elif a.begins_with("esc="):
+			esc = a.substr(4)
 		elif a.begins_with("motor="):
 			motor = a.substr(6)
 		elif not a.begins_with("--"):
@@ -20,7 +26,7 @@ func _init() -> void:
 		return
 	var b := BL.new_build()
 	BL.do_mount(b, "chassis", "ch_t1")
-	var parts := [["gear", "gr_42"], ["batt_center", "ba_aa_alk"], ["switch", "sw_slide"], ["esc", "es_3a"], ["chip", "cp_8bit"]]
+	var parts := [["gear", "gr_42"], ["batt_center", batt], ["switch", "sw_slide"], ["esc", esc], ["chip", "cp_8bit"]]
 	if mode == "full":
 		parts += [["motor", motor], ["body", body], ["wing", "wi_big"], ["sensor_front", "se_ir"], ["damper_l", "da_light"], ["damper_r", "da_light"]]
 	for pair in parts:

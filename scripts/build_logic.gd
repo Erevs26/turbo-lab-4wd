@@ -101,6 +101,7 @@ static func do_mount(build: Dictionary, mount_id: String, part_id: String) -> vo
 	if old != "":
 		_prune_wires(build, mount_id, p)
 	build["mounts"][mount_id] = part_id
+	auto_wire(build)
 
 
 static func do_unmount(build: Dictionary, mount_id: String) -> void:
@@ -114,6 +115,7 @@ static func do_unmount(build: Dictionary, mount_id: String) -> void:
 	for m in md:
 		if md[m].get("needs", "") == mount_id:
 			build["mounts"].erase(m)
+	auto_wire(build)
 
 
 static func _remove_wires(build: Dictionary, mount_id: String) -> void:
@@ -364,18 +366,66 @@ static func _any_wire(build: Dictionary, key: String) -> bool:
 	return false
 
 
-## Controlla il circuito. Restituisce errori (la macchina non parte), avvisi e sensori attivi.
+## Collega da solo tutti i cavi giusti in base ai pezzi montati (il giocatore non cabla più a mano).
+static func auto_wire(build: Dictionary) -> void:
+	var w := []
+	var mounts: Dictionary = build["mounts"]
+	var bat := find_mount_of_type(build, "battery")
+	var esc := find_mount_of_type(build, "esc")
+	var sw := find_mount_of_type(build, "switch")
+	var has_mot := mounts.has("motor")
+	var has_chip := mounts.has("chip")
+	if bat != "" and esc != "":
+		if sw != "":
+			w.append([bat + ".p", sw + ".a"])
+			w.append([sw + ".b", esc + ".vin"])
+		else:
+			w.append([bat + ".p", esc + ".vin"])
+		w.append([bat + ".n", esc + ".gnd"])
+	if esc != "" and has_mot:
+		w.append([esc + ".mp", "motor.mp"])
+		w.append([esc + ".mn", "motor.mn"])
+	# alimentazione a bassa tensione: uscita 5V della scheda se c'è, altrimenti la batteria
+	var low := ""
+	if esc != "" and bool(part(mounts[esc]).get("reg5", false)):
+		low = esc + ".v5"
+	elif bat != "":
+		low = (sw + ".b") if sw != "" else (bat + ".p")
+	var gnd := (bat + ".n") if bat != "" else ""
+	if has_chip:
+		if low != "":
+			w.append(["chip.vcc", low])
+		if gnd != "":
+			w.append(["chip.gnd", gnd])
+		if esc != "":
+			w.append(["chip.pwm", esc + ".sig"])
+	var inputs := ["chip.s1", "chip.s2"]
+	for m in mounts:
+		if part(mounts[m]).get("cat", "") != "sensore":
+			continue
+		if low != "":
+			w.append([m + ".vcc", low])
+		if gnd != "":
+			w.append([m + ".gnd", gnd])
+		if has_chip and not inputs.is_empty():
+			w.append([m + ".out", inputs.pop_front()])
+	build["wires"] = w
+
+
+## Analisi elettrica (i cavi sono sempre giusti): pezzi che non vanno d'accordo tra loro.
+## Non blocca mai la gara: ogni problema diventa un consiglio del meccanico e un effetto in gara.
+## Ogni avviso: {text, fix, level ("ok"|"warn"|"bad"), mount, mounts}.
 static func check_circuit(build: Dictionary) -> Dictionary:
 	var errors := []
 	var warnings := []
 	var active_sensors := []
-	var res := {"errors": errors, "warnings": warnings, "sensors": active_sensors, "smoke": [], "power_scale": 1.0, "volt": 0.0, "overvolt": false}
+	var fx := {"esc_heat": 0.0, "esc_burn": 0.0, "motor_burn": 0.0, "sag": 0.0, "chip_glitch": 0.0, "esc_weak": false}
+	var res := {"errors": errors, "warnings": warnings, "sensors": active_sensors, "smoke": [], "power_scale": 1.0,
+		"volt": 0.0, "overvolt": false, "effects": fx, "sensor_mult": 1.0}
 	var bat := find_mount_of_type(build, "battery")
 	var esc := find_mount_of_type(build, "esc")
-	var mot := "motor" if build["mounts"].has("motor") else ""
-	var chip := "chip" if build["mounts"].has("chip") else ""
 	var sw := find_mount_of_type(build, "switch")
-	if bat == "" or esc == "" or mot == "" or chip == "":
+	if bat == "" or esc == "" or not build["mounts"].has("motor") or not build["mounts"].has("chip"):
 		errors.append({"text": "Mancano componenti elettrici: servono batteria, scheda motore, motore e chip.", "mount": ""})
 		return res
 	var B := part(build["mounts"][bat])
@@ -384,131 +434,84 @@ static func check_circuit(build: Dictionary) -> Dictionary:
 	var C := part(build["mounts"]["chip"])
 	var V: float = B["volt"]
 	res["volt"] = V
-	var on := _nets(build, true)
-	var off := _nets(build, false)
-	var bp := bat + ".p"
-	var bn := bat + ".n"
-
-	if build["wires"].is_empty():
-		errors.append({"text": "Nessun cavo collegato. Vai al Cablaggio.", "mount": ""})
-		return res
-
-	# 1. Cortocircuito
-	if on.same(bp, bn):
-		errors.append({"text": "Cortocircuito! Il + e il − della batteria sono collegati tra loro: la batteria scalda e fa fumo.", "mount": bat})
-		res["smoke"].append(bat)
-		return res
-
-	# 2. Alimentazione della scheda motore
-	var vin := esc + ".vin"
-	var egnd := esc + ".gnd"
-	if on.same(vin, bn) and on.same(egnd, bp):
-		errors.append({"text": "Polarità invertita sulla scheda motore: VIN va al + e GND al −. La scheda ha fatto fumo!", "mount": esc})
-		res["smoke"].append(esc)
-	else:
-		if not on.same(vin, bp):
-			errors.append({"text": "La scheda motore non riceve corrente: collega il + della batteria (passando dall'interruttore) a VIN.", "mount": esc})
-		elif off.same(vin, bp):
-			if sw == "" or not (_any_wire(build, sw + ".a") or _any_wire(build, sw + ".b")):
-				warnings.append({"text": "L'interruttore non è nel circuito: la macchina non si può spegnere.", "mount": sw})
-			else:
-				warnings.append({"text": "L'interruttore è collegato ma non interrompe il + della batteria.", "mount": sw})
-		if not on.same(egnd, bn):
-			errors.append({"text": "Manca il negativo alla scheda motore: collega il − della batteria a GND.", "mount": esc})
-	if V > float(E["vmax"]):
-		errors.append({"text": "Tensione troppo alta per la scheda motore (%.1f V, massimo %.1f V): fumo!" % [V, float(E["vmax"])], "mount": esc})
-		res["smoke"].append(esc)
-	elif V < float(E["vmin"]):
-		errors.append({"text": "Tensione troppo bassa per la scheda motore (%.1f V, minimo %.1f V): non si accende." % [V, float(E["vmin"])], "mount": esc})
-
-	# 3. Motore
-	var mp := "motor.mp"
-	var mn := "motor.mn"
-	var emp := esc + ".mp"
-	var emn := esc + ".mn"
-	if on.same(mp, bp) or on.same(mn, bp) or on.same(mp, bn) or on.same(mn, bn):
-		errors.append({"text": "Il motore è collegato direttamente alla batteria: il chip non può controllarlo. Collegalo alle uscite M+ e M− della scheda.", "mount": "motor"})
-	elif on.same(mp, emn) and on.same(mn, emp):
-		errors.append({"text": "Il motore gira al contrario: la macchina andrebbe in retromarcia. Scambia i due cavi del motore.", "mount": "motor"})
-	elif not (on.same(mp, emp) and on.same(mn, emn)):
-		errors.append({"text": "Il motore non è collegato alla scheda: unisci M+ con M+ e M− con M−.", "mount": "motor"})
-	if on.same(emp, emn):
-		errors.append({"text": "Le uscite M+ e M− della scheda sono in corto: la scheda fa fumo.", "mount": esc})
-		res["smoke"].append(esc)
 	var run_current: float = float(M["ka"]) * V * 0.45
+
+	# scheda motore e tensione della batteria
+	if V > float(E["vmax"]):
+		fx["esc_burn"] = V / float(E["vmax"]) - 1.0
+		warnings.append({"level": "bad", "mount": esc, "mounts": [esc, bat],
+			"text": "La batteria da %.1f V è troppo forte per la %s (regge %.1f V): durante la gara la scheda può bruciarsi." % [V, E["name"], float(E["vmax"])],
+			"fix": "Monta una scheda che regga più tensione (8 A Freno arriva a 12 V) o una batteria più bassa."})
+	elif V < float(E["vmin"]):
+		res["power_scale"] *= 0.6
+		fx["esc_weak"] = true
+		warnings.append({"level": "bad", "mount": esc, "mounts": [esc, bat],
+			"text": "La batteria da %.1f V è troppo debole per la %s (vuole almeno %.1f V): il motore andrà a singhiozzo." % [V, E["name"], float(E["vmin"])],
+			"fix": "Usa una batteria con più volt o una scheda più piccola."})
+	# motore e tensione
 	if V > float(M["vmax"]):
 		res["overvolt"] = true
-		warnings.append({"text": "Tensione oltre il massimo del motore (%.1f V su %.1f V): andrà fortissimo ma si surriscalda e consuma." % [V, float(M["vmax"])], "mount": "motor"})
+		fx["motor_burn"] = V / float(M["vmax"]) - 1.0
+		warnings.append({"level": "bad", "mount": "motor", "mounts": ["motor", bat],
+			"text": "%.1f V sono troppi per il %s (massimo %.1f V): va fortissimo, ma ogni giro rischia di bruciarsi e finire la gara." % [V, M["name"], float(M["vmax"])],
+			"fix": "Per questa batteria serve un motore da 6–7 V, oppure tieni il motore e usa pile stilo o una LiPo 1S."})
+	elif V < float(M["vnom"]) * 0.7:
+		res["power_scale"] *= 0.8
+		warnings.append({"level": "warn", "mount": "motor", "mounts": ["motor", bat],
+			"text": "Il %s vorrebbe circa %.1f V, la batteria ne dà %.1f: girerà piano." % [M["name"], float(M["vnom"]), V],
+			"fix": "Abbinalo a una LiPo 2S, oppure scegli un motore da 3 V."})
+	# corrente: scheda, interruttore, batteria
 	if run_current > float(E["imax"]):
-		res["power_scale"] *= 0.82
-		warnings.append({"text": "Il motore chiede %.1f A ma la scheda ne regge %.1f: scalda e taglia la potenza." % [run_current, float(E["imax"])], "mount": esc})
+		fx["esc_heat"] = run_current / float(E["imax"])
+		warnings.append({"level": "bad" if fx["esc_heat"] > 1.6 else "warn", "mount": esc, "mounts": [esc, "motor"],
+			"text": "Il motore chiede %.1f A ma la %s ne regge %.1f: in gara si scalda e taglia la potenza." % [run_current, E["name"], float(E["imax"])],
+			"fix": "Monta una scheda più forte o un motore che consumi meno."})
 	if sw != "" and run_current > float(part(build["mounts"][sw])["imax"]):
 		res["power_scale"] *= 0.95
-		warnings.append({"text": "L'interruttore regge poca corrente per questo motore: scalda e perde un po' di potenza.", "mount": sw})
+		warnings.append({"level": "warn", "mount": sw, "mounts": [sw],
+			"text": "L'interruttore regge poca corrente per questo motore: scalda e fa perdere un po' di potenza.",
+			"fix": "Monta l'interruttore a levetta, che regge 10 A."})
 	if run_current > float(B["imax"]):
-		res["power_scale"] *= 0.9
-		warnings.append({"text": "La batteria fatica a dare tutta questa corrente: la tensione cala sotto sforzo.", "mount": bat})
-
-	# 4. Alimentazione del chip
-	var vcc := chip + ".vcc"
-	var cgnd := chip + ".gnd"
+		fx["sag"] = run_current / float(B["imax"])
+		warnings.append({"level": "warn", "mount": bat, "mounts": [bat, "motor"],
+			"text": "La batteria fatica a dare %.1f A: parte bene ma si siede presto e consuma di più." % run_current,
+			"fix": "Le pile ricaricabili e le LiPo danno molta più corrente delle alcaline."})
+	# chip
 	var has5: bool = E.get("reg5", false)
-	var v5 := esc + ".v5"
-	var chip_ok := true
-	if on.same(vcc, bn):
-		errors.append({"text": "VCC del chip è collegato al negativo: il chip non si accende.", "mount": chip})
-		chip_ok = false
-	elif has5 and on.same(vcc, v5):
-		pass
-	elif on.same(vcc, bp):
+	if not has5:
 		if V > float(C["vmax"]):
-			errors.append({"text": "Il chip è collegato direttamente a %.1f V ma regge al massimo %.1f V: fumo! Usa l'uscita 5V della scheda." % [V, float(C["vmax"])], "mount": chip})
-			res["smoke"].append(chip)
-			chip_ok = false
+			fx["chip_glitch"] = 1.0
+			warnings.append({"level": "bad", "mount": "chip", "mounts": ["chip", esc],
+				"text": "La scheda non ha l'uscita 5 V, così il chip prende %.1f V dalla batteria (ne regge %.1f): si scalda e ogni tanto si blocca." % [V, float(C["vmax"])],
+				"fix": "Monta una scheda con l'uscita 5 V o il Chip Radio, che regge fino a 12 V."})
 		elif V < float(C["vmin"]):
-			errors.append({"text": "Il chip riceve solo %.1f V, gliene servono almeno %.1f: non si accende." % [V, float(C["vmin"])], "mount": chip})
-			chip_ok = false
-	else:
-		errors.append({"text": "Il chip non è alimentato: collega VCC all'uscita 5V della scheda (o al + della batteria se la tensione va bene).", "mount": chip})
-		chip_ok = false
-	if chip_ok and not on.same(cgnd, bn):
-		errors.append({"text": "Il chip non ha il negativo in comune con la scheda: collega GND del chip al GND.", "mount": chip})
-		chip_ok = false
-	if has5 and on.same(v5, bp):
-		errors.append({"text": "L'uscita 5V della scheda è collegata al + della batteria: due alimentazioni insieme, la scheda fa fumo.", "mount": esc})
-		res["smoke"].append(esc)
-
-	# 5. Segnale di comando
-	var pwm := chip + ".pwm"
-	var sig := esc + ".sig"
-	if on.same(pwm, bp) or on.same(pwm, bn) or (has5 and on.same(pwm, v5)):
-		errors.append({"text": "Il PWM del chip è collegato a un'alimentazione: il chip si rovina.", "mount": chip})
-		res["smoke"].append(chip)
-	elif not on.same(pwm, sig):
-		errors.append({"text": "La scheda motore non riceve comandi: collega PWM del chip a SIG della scheda.", "mount": esc})
-
-	# 6. Sensori (facoltativi)
+			fx["chip_glitch"] = 0.6
+			warnings.append({"level": "bad", "mount": "chip", "mounts": ["chip", bat],
+				"text": "Il chip riceve solo %.1f V (gliene servono %.1f): si riavvia di continuo e i comandi arrivano in ritardo." % [V, float(C["vmin"])],
+				"fix": "Monta una scheda con l'uscita 5 V."})
+	# sensori
+	var sensors := []
 	for m in build["mounts"]:
 		var p := part(build["mounts"][m])
 		if p.get("cat", "") != "sensore":
 			continue
-		var s_vcc: String = m + ".vcc"
-		var s_gnd: String = m + ".gnd"
-		var s_out: String = m + ".out"
-		var why := ""
-		var powered := (has5 and on.same(s_vcc, v5)) or (on.same(s_vcc, bp) and V <= float(p["vmax"]) and V >= float(p["vmin"]))
-		if on.same(s_vcc, bp) and V > float(p["vmax"]):
-			why = "la tensione della batteria è troppo alta per lui"
-		elif not powered:
-			why = "non è alimentato (VCC)"
-		elif not on.same(s_gnd, bn):
-			why = "manca il GND"
-		elif not (on.same(s_out, chip + ".s1") or on.same(s_out, chip + ".s2")):
-			why = "OUT non arriva a S1 o S2 del chip"
-		if why == "":
-			active_sensors.append(m)
+		var feed := 5.0 if has5 else V
+		if feed > float(p["vmax"]):
+			warnings.append({"level": "warn", "mount": m, "mounts": [m, esc],
+				"text": "%s riceve %.1f V e non funziona (regge %.1f V)." % [p["name"], feed, float(p["vmax"])],
+				"fix": "Con una scheda con uscita 5 V i sensori sono alimentati bene."})
+		elif feed < float(p["vmin"]):
+			warnings.append({"level": "warn", "mount": m, "mounts": [m, bat],
+				"text": "%s riceve solo %.1f V e non funziona." % [p["name"], feed],
+				"fix": "Con una scheda con uscita 5 V i sensori sono alimentati bene."})
 		else:
-			warnings.append({"text": "%s non funziona: %s." % [p["name"], why], "mount": m})
+			sensors.append(m)
+	active_sensors.append_array(sensors)
+	if sensors.size() >= 2 and float(C["react"]) < 30.0:
+		res["sensor_mult"] = 0.5
+		warnings.append({"level": "warn", "mount": "chip", "mounts": ["chip"] + sensors,
+			"text": "Il %s è lento a leggere due sensori insieme: ne sfrutti solo metà." % C["name"],
+			"fix": "Un chip a 32 bit legge tutti i sensori al massimo."})
 	return res
 
 
@@ -637,8 +640,9 @@ static func compute(build: Dictionary, circuit = null) -> Dictionary:
 	}
 	for m in circuit["sensors"]:
 		var sb: Dictionary = mounted(build, m).get("bonus", {})
+		var smul: float = circuit.get("sensor_mult", 1.0)
 		for k in sb:
-			stats[k] = clampf(stats[k] + float(sb[k]), 0, 100)
+			stats[k] = clampf(stats[k] + float(sb[k]) * smul, 0, 100)
 		stats["react"] = clampf(stats["react"] + 5, 0, 100)
 
 	return {
@@ -647,6 +651,7 @@ static func compute(build: Dictionary, circuit = null) -> Dictionary:
 		"v_top": v_top, "accel": accel, "rpm0": rpm0, "volt": V, "current": i_run,
 		"run_time": run_time, "drag": drag_cd, "downforce": downforce, "ratio": ratio, "fit_ratio": fit_ratio,
 		"r_wheel": r_rear, "torque0": kt * V * ps, "eff": eff,
+		"effects": circuit.get("effects", {}), "warnings": circuit.get("warnings", []),
 	}
 
 

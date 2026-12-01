@@ -27,8 +27,9 @@ Apri `project.godot` con Godot 4.7 e premi F5.
 - `scripts/catalog.gd`: telai con i punti di aggancio e pezzi con schede tecniche
 - `scripts/build_logic.gd`: montaggio, baricentro, fisica e controllo del circuito
 - `scripts/guide.gd`: manuale passo per passo (livelli Apprendista, Tecnico, Ingegnere)
-- `scripts/workshop.gd`: officina (montaggio, cablaggio, carrozzeria, analisi)
-- `scripts/wiring_view.gd`, `scripts/analysis_view.gd`: cablaggio e strumenti di analisi
+- `scripts/workshop.gd`: officina (montaggio, carrozzeria, analisi); i cavi si collegano da soli
+- `scripts/analysis_view.gd`: strumenti di analisi e banco a rulli
+- `scripts/mechanic.gd`: Mastro Volt, il meccanico: consigli sui pezzi che non vanno d'accordo e commento dopo la gara
 - `scripts/mesh_kit.gd`, `scripts/part_models.gd`: modelli 3D generati dal codice
 - `scripts/body_shape.gd`: carrozzerie a guscio con parafanghi e passaruota
 - `scripts/track.gd`, `scripts/race_car.gd`, `scripts/race.gd`: gara (simulazione)

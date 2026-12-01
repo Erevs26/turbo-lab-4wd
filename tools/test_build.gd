@@ -5,6 +5,7 @@ extends SceneTree
 const BL = preload("res://scripts/build_logic.gd")
 const Catalog = preload("res://scripts/catalog.gd")
 const Guide = preload("res://scripts/guide.gd")
+const Mechanic = preload("res://scripts/mechanic.gd")
 
 var fails := 0
 
@@ -27,11 +28,6 @@ func full_build() -> Dictionary:
 		BL.do_mount(b, w, "ti_med")
 	for r in ["roller_fl", "roller_fr", "roller_rl", "roller_rr"]:
 		BL.do_mount(b, r, "ro_bearing")
-	b["wires"] = [
-		["batt_center.p", "switch.a"], ["switch.b", "esc.vin"], ["batt_center.n", "esc.gnd"],
-		["esc.mp", "motor.mp"], ["esc.mn", "motor.mn"], ["chip.vcc", "esc.v5"], ["chip.gnd", "esc.gnd"],
-		["chip.pwm", "esc.sig"], ["sensor_front.vcc", "esc.v5"], ["sensor_front.gnd", "esc.gnd"], ["sensor_front.out", "chip.s1"],
-	]
 	return b
 
 
@@ -47,21 +43,17 @@ func _init() -> void:
 	check(BL.ready_info(b)["ready"], "macchina pronta per la gara")
 	check(Guide.current_step(b, true, true, []) == Guide.STEPS.size(), "manuale completato")
 
-	# Errori tipici
+	# Cavi automatici
+	check(b["wires"].size() >= 10, "cavi collegati da soli (%d)" % b["wires"].size())
 	var b2 := full_build()
-	b2["wires"][3] = ["esc.mp", "motor.mn"]
-	b2["wires"][4] = ["esc.mn", "motor.mp"]
-	check(_has(BL.check_circuit(b2), "contrario"), "motore invertito rilevato")
-	var b3 := full_build()
-	b3["wires"].append(["batt_center.p", "batt_center.n"])
-	check(_has(BL.check_circuit(b3), "Cortocircuito"), "cortocircuito rilevato")
-	var b4 := full_build()
-	b4["wires"].remove_at(7)
-	check(_has(BL.check_circuit(b4), "PWM"), "PWM mancante rilevato")
+	BL.do_unmount(b2, "switch")
+	check(BL.check_circuit(b2)["errors"].is_empty(), "senza interruttore la batteria va diretta alla scheda")
+	# Pezzi che non vanno d'accordo: consigli ed effetti, mai blocchi
 	var b5 := full_build()
 	BL.do_mount(b5, "batt_center", "ba_lipo2s")
 	var c5 := BL.check_circuit(b5)
-	check(c5["errors"].is_empty() and _has_w(c5, "massimo del motore"), "LiPo 2S su motore 3V: avviso surriscaldamento")
+	check(c5["errors"].is_empty() and _has_w(c5, "rischia di bruciarsi") and float(c5["effects"]["motor_burn"]) > 0.0, "LiPo 2S su motore 3V: rischio motore bruciato")
+	check(BL.ready_info(b5)["ready"], "macchina sbilanciata può correre lo stesso")
 	var b6 := full_build()
 	BL.do_mount(b6, "batt_rear", "ba_aa_alk")
 	check(not b6["mounts"].has("batt_center") and b6["mounts"]["batt_rear"] == "ba_aa_alk", "batteria spostata dietro")
@@ -69,9 +61,17 @@ func _init() -> void:
 	var b7 := full_build()
 	BL.do_mount(b7, "esc", "es_mini")
 	var c7 := BL.check_circuit(b7)
-	check(_has(c7, "chip non è alimentato"), "scheda senza 5V: chip non alimentato")
-	b7["wires"].append(["chip.vcc", "switch.b"])
-	check(BL.check_circuit(b7)["errors"].is_empty(), "chip alimentato dalla batteria a 3V va bene")
+	check(c7["errors"].is_empty(), "scheda senza 5V: il chip prende la batteria a 3V e va bene")
+	BL.do_mount(b7, "motor", "mo_sprint")
+	check(float(BL.check_circuit(b7)["effects"]["esc_heat"]) > 1.0, "motore Sprint su scheda 1,5 A: scheda che scalda")
+	var b8 := full_build()
+	BL.do_mount(b8, "esc", "es_mini")
+	BL.do_mount(b8, "batt_center", "ba_lipo2s")
+	var c8 := BL.check_circuit(b8)
+	check(float(c8["effects"]["esc_burn"]) > 0.0 and float(c8["effects"]["chip_glitch"]) > 0.0, "7,4 V su scheda mini: scheda e chip in pericolo")
+	var tips := Mechanic.tips(b8)
+	check(not tips.is_empty() and tips[0]["level"] == "bad", "il meccanico segnala per primi i problemi gravi")
+	check(Mechanic.tips(full_build()).size() >= 1, "il meccanico ha sempre qualcosa da dire")
 
 	# Bot
 	for bot in Catalog.BOT_BUILDS:

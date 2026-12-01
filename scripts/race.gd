@@ -8,6 +8,7 @@ const Catalog = preload("res://scripts/catalog.gd")
 const View3D = preload("res://scripts/race_view3d.gd")
 const Tracks = preload("res://scripts/tracks.gd")
 const Music = preload("res://scripts/music.gd")
+const Mechanic = preload("res://scripts/mechanic.gd")
 
 const LAPS := 3
 const REWARDS := [300, 200, 120, 60]
@@ -33,6 +34,7 @@ var fake_risk := -1.0  # solo per le foto di prova: -- --fake-risk=0.9
 var fx_rect: ColorRect
 var risk_bar: Control
 var warn_label: Label
+var heat_label: Label
 var track_label: Label
 var music_btn: Button
 var panels: Array = []
@@ -164,12 +166,17 @@ func _physics_process(delta: float) -> void:
 		var was_out: bool = c.state == RaceCar.State.OUT
 		c.sim(delta, t, cars)
 		if c == player:
+			if c.alert != "":
+				_show_msg(c.alert, 2.2)
+				c.alert = ""
+				if c.state == RaceCar.State.BROKEN and end_timer < 0.0:
+					end_timer = 4.0
 			if not was_out and c.state == RaceCar.State.OUT:
 				_show_msg("FUORI PISTA!\n" + c.last_msg, 1.5)
 			elif c.last_msg.ends_with("!") and c.state == RaceCar.State.RUN and c.special_t > 0.0 and msg_timer <= 0.0:
 				_show_msg(c.last_msg, 1.2)
 				c.last_msg = ""
-		if c.state != RaceCar.State.FINISHED and c.lap >= LAPS:
+		if c.state != RaceCar.State.FINISHED and c.state != RaceCar.State.BROKEN and c.lap >= LAPS:
 			c.state = RaceCar.State.FINISHED
 			c.finish_time = t
 			finish_order.append(c)
@@ -223,6 +230,13 @@ func _update_view(_delta: float) -> void:
 	warn_label.add_theme_color_override("font_color", Color("ff3b30") if risk_s > 0.8 else Color("ffd23f"))
 	warn_label.modulate.a = 1.0 if risk_s <= 0.8 else 0.6 + 0.4 * sin(t * 18.0)
 	track_label.modulate.a = clampf(countdown, 0.0, 1.0) if phase == 0 else maxf(0.0, track_label.modulate.a - _delta)
+	# temperatura della scheda motore (solo se scalda)
+	if float(player.fx.get("esc_heat", 0.0)) > 1.0:
+		var bars := int(round(player.heat * 8.0))
+		heat_label.text = ("TEMP. SCHEDA " + "▮".repeat(bars) + "▯".repeat(8 - bars)) if not player.heat_cut else "SCHEDA IN PROTEZIONE"
+		heat_label.add_theme_color_override("font_color", Color("ff5a3c") if player.heat > 0.75 or player.heat_cut else Color("ffd23f"))
+	else:
+		heat_label.text = ""
 	btn_special.fill = player.gauge
 	btn_special.text = Game.STYLES[player.style]["special"] if player.gauge >= 1.0 else "MOSSA"
 	var near_changer := track.next_zone(floori(player.idx), Track.Zone.CHANGER, 90) >= 0
@@ -244,6 +258,7 @@ func _end_race() -> void:
 		for k in rank.size():
 			var c = rank[k]
 			print("%d. %s  tempo=%.1f  uscite=%d  batteria=%.2f" % [k + 1, c.car_name, c.finish_time, c.out_count, c.battery])
+		print("Meccanico: ", Mechanic.debrief(player, rank.find(player) + 1, rank.size()).replace(char(10), " | "))
 		get_tree().quit()
 		return
 	_show_results(rank, reward)
@@ -315,6 +330,8 @@ func _build_hud() -> void:
 	risk_bar.set_meta("value", 0.0)
 	risk_bar.draw.connect(_draw_risk)
 	hud.add_child(risk_bar)
+	heat_label = _label(16)
+	heat_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	warn_label = _label(40)
 	warn_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	track_label = _label(34)
@@ -379,7 +396,9 @@ func _layout_hud() -> void:
 	panels[0].size = Vector2(190, 124)
 	panels[1].position = Vector2(cx - 14, 4)
 	panels[1].size = Vector2(248, 126)
-	warn_label.position = Vector2(0, 140)
+	warn_label.position = Vector2(0, 160)
+	heat_label.position = Vector2(cx - 14, 134)
+	heat_label.size = Vector2(248, 24)
 	warn_label.size = Vector2(vs.x, 50)
 	track_label.position = Vector2(0, vs.y * 0.28 - 50)
 	track_label.size = Vector2(vs.x, 50)
@@ -412,7 +431,7 @@ func _show_results(rank: Array, reward: int) -> void:
 	for k in rank.size():
 		var c = rank[k]
 		var row := Label.new()
-		var tm: String = ("%.1f s" % c.finish_time) if c.finish_time > 0.0 else "non arrivato"
+		var tm: String = ("%.1f s" % c.finish_time) if c.finish_time > 0.0 else ("guasto" if c.state == RaceCar.State.BROKEN else "non arrivato")
 		row.text = "%d°  %s   %s   uscite di pista: %d" % [k + 1, c.car_name, tm, c.out_count]
 		row.add_theme_font_size_override("font_size", 24)
 		if c == player:
@@ -424,6 +443,21 @@ func _show_results(rank: Array, reward: int) -> void:
 	rw.add_theme_font_size_override("font_size", 26)
 	rw.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(rw)
+	# commento di Mastro Volt
+	var mh := HBoxContainer.new()
+	mh.add_theme_constant_override("separation", 10)
+	v.add_child(mh)
+	var face := MechFaceSmall.new()
+	face.custom_minimum_size = Vector2(48, 48)
+	face.broken = player.state == RaceCar.State.BROKEN
+	mh.add_child(face)
+	var ml := Label.new()
+	ml.text = Mechanic.NAME + ": " + Mechanic.debrief(player, rank.find(player) + 1, rank.size())
+	ml.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ml.custom_minimum_size = Vector2(560, 0)
+	ml.add_theme_font_size_override("font_size", 18)
+	ml.add_theme_color_override("font_color", Color("cfe3ff"))
+	mh.add_child(ml)
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 16)
 	h.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -569,3 +603,24 @@ class Minimap extends Node2D:
 			draw_circle(p, 7.0 if c.is_player else 5.0, c.color)
 			if c.is_player:
 				draw_arc(p, 8.0, 0, TAU, 16, Color.WHITE, 2.0)
+
+
+## Faccina di Mastro Volt nel pannello dei risultati.
+class MechFaceSmall extends Control:
+	var broken := false
+
+	func _draw() -> void:
+		var c := size * 0.5
+		var r := minf(size.x, size.y) * 0.5
+		draw_circle(c, r, Color("2a3a50"))
+		draw_circle(c + Vector2(0, r * 0.12), r * 0.62, Color("f1c9a0"))
+		draw_rect(Rect2(c + Vector2(-r * 0.66, -r * 0.62), Vector2(r * 1.32, r * 0.36)), Color("1e5aa8"))
+		draw_circle(c + Vector2(0, -r * 0.5), r * 0.1, Color("ff8a1f"))
+		for sx in [-1.0, 1.0]:
+			draw_circle(Vector2(c.x + sx * r * 0.25, c.y + r * 0.02), r * 0.06, Color("2a1d14"))
+		draw_line(c + Vector2(-r * 0.32, r * 0.3), c + Vector2(-r * 0.02, r * 0.24), Color("6b4a2e"), 3.0)
+		draw_line(c + Vector2(r * 0.32, r * 0.3), c + Vector2(r * 0.02, r * 0.24), Color("6b4a2e"), 3.0)
+		if broken:
+			draw_arc(Vector2(c.x, c.y + r * 0.54), r * 0.15, PI + 0.4, TAU - 0.4, 10, Color("7a3b2a"), 2.0)
+		else:
+			draw_arc(Vector2(c.x, c.y + r * 0.36), r * 0.16, 0.3, PI - 0.3, 10, Color("7a3b2a"), 2.0)

@@ -42,7 +42,7 @@ func _ready() -> void:
 	box.add_child(status)
 
 	var version := Label.new()
-	version.text = "Prototipo 0.7"
+	version.text = "Prototipo 0.8"
 	version.add_theme_font_size_override("font_size", 14)
 	version.add_theme_color_override("font_color", Color(1, 1, 1, 0.4))
 	version.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)

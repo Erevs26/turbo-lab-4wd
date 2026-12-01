@@ -81,6 +81,8 @@ func load_game() -> void:
 			slots[0]["build"] = {"mounts": b["mounts"], "wires": b.get("wires", [])}
 		slots[0]["color"] = str(data.get("color", "ff8a1f"))
 		active_slot = 0
+	for s2 in slots:
+		BL.auto_wire(s2["build"])
 	build = slots[active_slot]["build"]
 	body_color = Color.html(slots[active_slot]["color"])
 	level = str(data.get("level", "apprendista"))
@@ -125,6 +127,8 @@ func save_game() -> void:
 func select_slot(i: int) -> void:
 	_sync_active()
 	active_slot = clampi(i, 0, SLOT_COUNT - 1)
+	for s2 in slots:
+		BL.auto_wire(s2["build"])
 	build = slots[active_slot]["build"]
 	body_color = Color.html(slots[active_slot]["color"])
 	save_game()

@@ -1,13 +1,13 @@
 extends Control
-## Officina: montaggio pezzo per pezzo, cablaggio, carrozzeria e analisi.
+## Officina: montaggio pezzo per pezzo, carrozzeria, analisi e consigli del meccanico (i cavi si collegano da soli).
 
 const BL = preload("res://scripts/build_logic.gd")
 const Catalog = preload("res://scripts/catalog.gd")
 const PM = preload("res://scripts/part_models.gd")
 const Guide = preload("res://scripts/guide.gd")
-const WiringView = preload("res://scripts/wiring_view.gd")
 const AnalysisView = preload("res://scripts/analysis_view.gd")
 const Bench = preload("res://scripts/bench_scene.gd")
+const Mechanic = preload("res://scripts/mechanic.gd")
 
 
 const INK := Color("1f2d3d")
@@ -16,7 +16,7 @@ const OK_COL := Color("1f9d4a")
 const WARN_COL := Color("c26a00")
 const BAD_COL := Color("d43c3c")
 
-const TABS := [["montaggio", "Montaggio"], ["cablaggio", "Cablaggio"], ["carrozzeria", "Carrozzeria"], ["analisi", "Analisi"]]
+const TABS := [["montaggio", "Montaggio"], ["carrozzeria", "Carrozzeria"], ["analisi", "Analisi"]]
 
 var build: Dictionary
 var tab := "montaggio"
@@ -29,6 +29,11 @@ var body_view := 0  # 0 trasparente, 1 nascosta, 2 piena
 var analysis_mode := "balance"
 var last_step := -1
 var t := 0.0
+var mech_face: MechFace
+var mech_tips: Array = []
+var tip_mounts: Array = []
+var tip_level := "warn"
+var tip_t := 0.0
 
 # nodi
 var tab_buttons := {}
@@ -37,7 +42,6 @@ var race_btn: Button
 var left_box: VBoxContainer
 var view3d: Control
 var overlay: Control
-var wiring: WiringView
 var analysis: AnalysisView
 var guide_text: RichTextLabel
 var guide_buttons: HBoxContainer
@@ -68,11 +72,10 @@ func _ready() -> void:
 		Game.level = "apprendista"
 	_build_ui()
 	_build_world()
-	wiring.setup(build)
 	analysis.setup(build)
 	_set_tab("montaggio")
 	_changed(false)
-	# Avvio diretto su una scheda (usato dai test): -- --tab=cablaggio
+	# Avvio diretto su una scheda (usato dai test): -- --tab=analisi
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--tab="):
 			_set_tab(a.substr(6))
@@ -187,13 +190,6 @@ func _build_ui() -> void:
 		_rebuild_car())
 	_small_btn(vbtns, "＋", func(): dist = clampf(dist - 0.4, 1.6, 6.0))
 	_small_btn(vbtns, "－", func(): dist = clampf(dist + 0.4, 1.6, 6.0))
-	wiring = WiringView.new()
-	wiring.set_anchors_preset(Control.PRESET_FULL_RECT)
-	wiring.wires_changed.connect(func(): _changed(true))
-	wiring.selection_changed.connect(func():
-		if tab == "cablaggio":
-			_fill_left())
-	center.add_child(wiring)
 	analysis = AnalysisView.new()
 	analysis.set_anchors_preset(Control.PRESET_FULL_RECT)
 	analysis.bench_finished.connect(_on_bench_finished)
@@ -209,8 +205,23 @@ func _build_ui() -> void:
 	right.add_child(gp)
 	var gv := VBoxContainer.new()
 	gp.add_child(gv)
+	# il meccanico: faccia, nome e consigli
+	var mh := HBoxContainer.new()
+	mh.add_theme_constant_override("separation", 8)
+	gv.add_child(mh)
+	mech_face = MechFace.new()
+	mech_face.custom_minimum_size = Vector2(54, 54)
+	mh.add_child(mech_face)
+	var mv := VBoxContainer.new()
+	mv.add_theme_constant_override("separation", 0)
+	mv.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	mv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mh.add_child(mv)
+	_label(mv, Mechanic.NAME, 17).autowrap_mode = TextServer.AUTOWRAP_OFF
+	_label(mv, "il meccanico dell'officina", 13, MUTED).autowrap_mode = TextServer.AUTOWRAP_OFF
 	guide_text = _rich(gv)
 	guide_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	guide_text.meta_clicked.connect(_on_tip_clicked)
 	guide_buttons = HBoxContainer.new()
 	gv.add_child(guide_buttons)
 	var ip := PanelContainer.new()
@@ -231,6 +242,7 @@ func _rich(parent: Control) -> RichTextLabel:
 	r.scroll_active = true
 	r.add_theme_font_size_override("normal_font_size", 15)
 	r.add_theme_font_size_override("bold_font_size", 17)
+	r.add_theme_font_size_override("italics_font_size", 14)
 	parent.add_child(r)
 	return r
 
@@ -265,7 +277,6 @@ func _set_tab(p_tab: String) -> void:
 	for k in tab_buttons:
 		tab_buttons[k].button_pressed = (k == tab)
 	view3d.visible = tab == "montaggio" or tab == "carrozzeria"
-	wiring.visible = tab == "cablaggio"
 	analysis.visible = tab == "analisi"
 	if tab == "carrozzeria":
 		selected_part = ""
@@ -281,8 +292,6 @@ func _fill_left() -> void:
 	match tab:
 		"montaggio":
 			_fill_parts()
-		"cablaggio":
-			_fill_wiring()
 		"carrozzeria":
 			_fill_body()
 		"analisi":
@@ -367,95 +376,6 @@ func _short_spec(p: Dictionary) -> String:
 		"alettone":
 			return "carico +%d · resistenza %+.2f" % [int(p["df"]), float(p["cd"])]
 	return ""
-
-
-func _fill_wiring() -> void:
-	_label(left_box, "CABLAGGIO", 18)
-	_label(left_box, "Trascina da un morsetto all'altro per tirare un cavo. Per toglierlo, tocca il cavo e poi «Togli cavo», oppure usa la ✕ nell'elenco qui sotto.", 14, MUTED)
-	for pair in [["Alimentazione +", Color("e53935")], ["Massa (GND, −)", Color("212121")], ["Motore", Color("1e88e5")], ["Segnali", Color("f2b705")], ["Interruttore", Color("ff8a1f")]]:
-		var h := HBoxContainer.new()
-		var cr := ColorRect.new()
-		cr.color = pair[1]
-		cr.custom_minimum_size = Vector2(26, 14)
-		cr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		h.add_child(cr)
-		var ll := _label(h, "  " + pair[0], 14)
-		ll.autowrap_mode = TextServer.AUTOWRAP_OFF
-		left_box.add_child(h)
-	var vb := Button.new()
-	vb.text = "VERIFICA CIRCUITO"
-	vb.custom_minimum_size.y = 50
-	vb.pressed.connect(_verify)
-	left_box.add_child(vb)
-	var wires: Array = build["wires"]
-	if not wires.is_empty():
-		_label(left_box, "CAVI COLLEGATI (%d)" % wires.size(), 14, MUTED)
-	for i in wires.size():
-		var w: Array = wires[i]
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 4)
-		var sw := ColorRect.new()
-		sw.color = wiring.wire_color(w[0], w[1])
-		sw.custom_minimum_size = Vector2(6, 0)
-		row.add_child(sw)
-		var wb := Button.new()
-		wb.theme_type_variation = "CatButton"
-		wb.toggle_mode = true
-		wb.button_pressed = wiring.selected_wire == i
-		wb.text = "%s\n→ %s" % [wiring.term_label(w[0]), wiring.term_label(w[1])]
-		wb.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		wb.custom_minimum_size.y = 48
-		wb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		wb.add_theme_font_size_override("font_size", 13)
-		wb.pressed.connect(func():
-			wiring.selected_wire = i
-			wiring.queue_redraw()
-			_fill_left())
-		row.add_child(wb)
-		var xb := Button.new()
-		xb.text = "✕"
-		xb.tooltip_text = "Togli questo cavo"
-		xb.custom_minimum_size = Vector2(40, 36)
-		xb.theme_type_variation = "DangerButton"
-		xb.pressed.connect(wiring.remove_wire.bind(i))
-		row.add_child(xb)
-		left_box.add_child(row)
-	if wires.size() > 1:
-		var cb := Button.new()
-		cb.text = "Togli tutti i cavi"
-		cb.theme_type_variation = "CatButton"
-		cb.pressed.connect(func():
-			build["wires"].clear()
-			wiring.selected_wire = -1
-			_changed(true))
-		left_box.add_child(cb)
-	if not verify_result.is_empty():
-		var r := RichTextLabel.new()
-		r.bbcode_enabled = true
-		r.fit_content = true
-		r.add_theme_font_size_override("normal_font_size", 14)
-		r.text = _verify_bbcode()
-		left_box.add_child(r)
-
-
-func _verify_bbcode() -> String:
-	var s := ""
-	var errs: Array = verify_result["errors"]
-	var warns: Array = verify_result["warnings"]
-	if errs.is_empty():
-		s += "[color=#1f9d4a][b]✔ Il circuito funziona![/b][/color]\n"
-	if Game.level == "ingegnere" and not errs.is_empty():
-		s += "[color=#d43c3c][b]✖ La macchina non parte.[/b] Il tester segnala %d problemi.[/color]\n" % errs.size()
-		s += "[color=#d43c3c]%s[/color]\n" % errs[0]["text"]
-		return s
-	for e in errs:
-		s += "[color=#d43c3c]✖ %s[/color]\n" % e["text"]
-	for w in warns:
-		s += "[color=#c26a00]⚠ %s[/color]\n" % w["text"]
-	var sens: Array = verify_result.get("sensors", [])
-	for m in sens:
-		s += "[color=#1f9d4a]✔ %s attivo[/color]\n" % BL.mounted(build, m)["name"]
-	return s
 
 
 func _fill_body() -> void:
@@ -605,17 +525,6 @@ func _toast(msg: String) -> void:
 	info_text.text = "[color=#c26a00][b]%s[/b][/color]" % msg
 
 
-func _verify() -> void:
-	if not BL.missing(build).is_empty():
-		verify_result = {"errors": [{"text": "Prima monta tutti i pezzi: mancano " + ", ".join(BL.missing(build)) + ".", "mount": ""}], "warnings": [], "sensors": []}
-	else:
-		verify_result = BL.check_circuit(build)
-	verified = verify_result["errors"].is_empty()
-	wiring.smoke = verify_result.get("smoke", [])
-	_fill_left()
-	_update_guide()
-
-
 func _on_bench_finished() -> void:
 	if not Game.bench_done:
 		Game.bench_done = true
@@ -654,10 +563,8 @@ func _go_race() -> void:
 func _changed(save: bool) -> void:
 	verified = false
 	verify_result = {}
-	wiring.smoke = []
 	if save:
 		Game.save_game()
-	wiring.setup(build)
 	analysis.refresh()
 	_rebuild_car()
 	_fill_left()
@@ -680,7 +587,6 @@ func _update_guide() -> void:
 		Game.tutorial_done = true
 		Game.save_game()
 	var s := ""
-	wiring.highlight = []
 	match Game.level:
 		"apprendista":
 			if cur >= steps.size():
@@ -706,8 +612,6 @@ func _update_guide() -> void:
 					analysis_mode = "bench"
 					analysis.mode = "bench"
 					_fill_left()
-				for k in st.get("keys", []):
-					wiring.highlight.append(Guide.resolve_key(build, k))
 				if cur != last_step and tab == "montaggio" and st.has("cat") and st["cat"] != "carrozzeria" and cur_cat != st["cat"]:
 					cur_cat = st["cat"]
 					selected_part = ""
@@ -728,12 +632,26 @@ func _update_guide() -> void:
 					info_text.text = "[b]%s[/b]\n%s" % [steps[c]["title"], steps[c]["why"]])
 			guide_buttons.add_child(mb)
 		"ingegnere":
-			s = "[color=#2a6fb0]INGEGNERE[/color]\nNessun aiuto. Costruisci, collega e scopri al banco o con «Verifica circuito» se funziona.\n\n"
+			s = "[color=#2a6fb0]INGEGNERE[/color]\nNessun aiuto. Costruisci e scopri al banco a rulli come va.\n\n"
 			s += "Pezzi montati: %d" % (build["mounts"].size())
 	last_step = cur
+	# consigli di Mastro Volt sull'equilibrio della macchina
+	mech_tips = Mechanic.tips(build)
+	var worst := "ok"
+	for tp in mech_tips:
+		if tp["level"] == "bad" or (tp["level"] == "warn" and worst == "ok"):
+			worst = tp["level"]
+	mech_face.mood = worst if Game.level != "ingegnere" else "ok"
+	mech_face.queue_redraw()
+	if not mech_tips.is_empty():
+		var head := "[b]Mastro Volt dice:[/b]\n" if Game.level != "ingegnere" else ""
+		var tips_s := head + Mechanic.bbcode(mech_tips, Game.level)
+		if worst == "bad" and Game.level != "ingegnere":
+			s = tips_s + ("\n" + s if s != "" else "")
+		else:
+			s += ("\n\n" if s != "" else "") + tips_s
 	guide_text.text = s
 	overlay.queue_redraw()
-	wiring.queue_redraw()
 
 
 # ---------------------------------------------------------------- anteprima 3D del pezzo
@@ -978,6 +896,7 @@ func _update_camera() -> void:
 
 func _process(delta: float) -> void:
 	t += delta
+	tip_t = maxf(0.0, tip_t - delta)
 	_update_preview(delta)
 	if view3d.visible:
 		_update_camera()
@@ -1037,6 +956,22 @@ func _draw_overlay() -> void:
 				overlay.draw_circle(p, 7 if not sel else 12, Color(0.16, 0.36, 0.62, 0.75) if not sel else Color("ff8a1f"))
 				if sel:
 					_outlined(font, p + Vector2(-90, -18), md[m]["label"], 180, 14, Color("c25e00"))
+	# pezzi indicati dal meccanico ("Mostrami")
+	if tip_t > 0.0:
+		var col := BAD_COL if tip_level == "bad" else (WARN_COL if tip_level == "warn" else OK_COL)
+		for m in tip_mounts:
+			if m == "" or not (md.has(m) or m == "chassis"):
+				continue
+			var q := _mount_screen(m)
+			if q.x < -900:
+				continue
+			var r := 22.0 + pulse * 8.0
+			overlay.draw_circle(q, r, Color(col, 0.18))
+			overlay.draw_arc(q, r, 0, TAU, 32, col, 4.0)
+			var lab: String = md[m]["label"] if md.has(m) else "Telaio"
+			_outlined(font, q + Vector2(-90, -r - 8), lab, 180, 15, col)
+
+
 
 
 func _outlined(font: Font, pos: Vector2, s: String, w: float, fs: int, col: Color) -> void:
@@ -1086,3 +1021,52 @@ func _tap(pos: Vector2) -> void:
 	else:
 		selected_mount = best
 		_show_info()
+
+
+func _on_tip_clicked(meta) -> void:
+	var s := str(meta)
+	if not s.begins_with("tip_"):
+		return
+	var i := int(s.substr(4))
+	if i < 0 or i >= mech_tips.size():
+		return
+	tip_mounts = mech_tips[i]["mounts"]
+	tip_level = mech_tips[i]["level"]
+	tip_t = 4.0
+	if tab != "montaggio":
+		_set_tab("montaggio")
+
+
+## Faccia disegnata di Mastro Volt: baffi, berretto e occhiali da lavoro. Cambia espressione con i problemi.
+class MechFace extends Control:
+	var mood := "ok"
+
+	func _draw() -> void:
+		var c := size * 0.5
+		var r := minf(size.x, size.y) * 0.5
+		var bg := Color("dff3e6") if mood == "ok" else (Color("fff1d6") if mood == "warn" else Color("fde2e2"))
+		draw_circle(c, r, bg)
+		# viso
+		draw_circle(c + Vector2(0, r * 0.12), r * 0.62, Color("f1c9a0"))
+		# berretto
+		draw_rect(Rect2(c + Vector2(-r * 0.66, -r * 0.62), Vector2(r * 1.32, r * 0.36)), Color("1e5aa8"))
+		draw_rect(Rect2(c + Vector2(-r * 0.2, -r * 0.3), Vector2(r * 1.0, r * 0.1)), Color("174a8b"))
+		draw_circle(c + Vector2(0, -r * 0.5), r * 0.1, Color("ff8a1f"))
+		# occhi
+		var ey := c.y + r * 0.02
+		for sx in [-1.0, 1.0]:
+			var e := Vector2(c.x + sx * r * 0.25, ey)
+			if mood == "bad":
+				draw_line(e + Vector2(-r * 0.09, -r * 0.08), e + Vector2(r * 0.09, -r * 0.02 if sx < 0 else -r * 0.14), Color("3a2a1e"), 2.0)
+			draw_circle(e, r * 0.06, Color("2a1d14"))
+		# baffi
+		draw_line(c + Vector2(-r * 0.32, r * 0.3), c + Vector2(-r * 0.02, r * 0.24), Color("6b4a2e"), 4.0)
+		draw_line(c + Vector2(r * 0.32, r * 0.3), c + Vector2(r * 0.02, r * 0.24), Color("6b4a2e"), 4.0)
+		# bocca
+		var my := c.y + r * 0.44
+		if mood == "ok":
+			draw_arc(Vector2(c.x, my - r * 0.08), r * 0.18, 0.3, PI - 0.3, 12, Color("7a3b2a"), 2.0)
+		elif mood == "warn":
+			draw_line(Vector2(c.x - r * 0.14, my), Vector2(c.x + r * 0.14, my), Color("7a3b2a"), 2.0)
+		else:
+			draw_arc(Vector2(c.x, my + r * 0.1), r * 0.16, PI + 0.4, TAU - 0.4, 12, Color("7a3b2a"), 2.0)
