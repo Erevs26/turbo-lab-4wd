@@ -7,12 +7,12 @@ const SAVE_PATH := "user://save_v2.json"
 const SLOT_COUNT := 3
 const STAT_KEYS := ["top", "accel", "grip", "stab", "autonomy", "react", "rob"]
 const STAT_NAMES := {
-	"top": "Velocità max",
-	"accel": "Accelerazione",
-	"grip": "Tenuta in curva",
+	"top": "Velocità",
+	"accel": "Scatto",
+	"grip": "Curve",
 	"stab": "Stabilità",
-	"autonomy": "Autonomia",
-	"react": "Reattività",
+	"autonomy": "Batteria",
+	"react": "Riflessi",
 	"rob": "Robustezza",
 }
 const STYLES := {
@@ -288,3 +288,13 @@ func get_light_theme() -> Theme:
 	t.set_stylebox("scroll", "VScrollBar", sbg)
 	_light_theme = t
 	return t
+
+
+## Numeri all'italiana: "7.4 V" diventa "7,4 V" (solo tra due cifre).
+static var _dec_re: RegEx
+
+static func it(s: String) -> String:
+	if _dec_re == null:
+		_dec_re = RegEx.new()
+		_dec_re.compile("([0-9])[.]([0-9])")
+	return _dec_re.sub(s, "$1,$2", true)

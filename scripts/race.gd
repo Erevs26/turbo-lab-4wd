@@ -9,6 +9,7 @@ const View3D = preload("res://scripts/race_view3d.gd")
 const Tracks = preload("res://scripts/tracks.gd")
 const Music = preload("res://scripts/music.gd")
 const Mechanic = preload("res://scripts/mechanic.gd")
+const MechBuddy = preload("res://scripts/mech_buddy.gd")
 
 const LAPS := 3
 const REWARDS := [300, 200, 120, 60]
@@ -447,9 +448,12 @@ func _show_results(rank: Array, reward: int) -> void:
 	var mh := HBoxContainer.new()
 	mh.add_theme_constant_override("separation", 10)
 	v.add_child(mh)
-	var face := MechFaceSmall.new()
-	face.custom_minimum_size = Vector2(48, 48)
-	face.broken = player.state == RaceCar.State.BROKEN
+	var face = MechBuddy.new()
+	face.custom_minimum_size = Vector2(100, 130)
+	face.show_bubble = false
+	face.bubble_left = false
+	face.char_h = 124
+	face.set_mood("bad" if player.state == RaceCar.State.BROKEN else ("happy" if rank.find(player) == 0 else "ok"))
 	mh.add_child(face)
 	var ml := Label.new()
 	ml.text = Mechanic.NAME + ": " + Mechanic.debrief(player, rank.find(player) + 1, rank.size())
@@ -605,22 +609,3 @@ class Minimap extends Node2D:
 				draw_arc(p, 8.0, 0, TAU, 16, Color.WHITE, 2.0)
 
 
-## Faccina di Mastro Volt nel pannello dei risultati.
-class MechFaceSmall extends Control:
-	var broken := false
-
-	func _draw() -> void:
-		var c := size * 0.5
-		var r := minf(size.x, size.y) * 0.5
-		draw_circle(c, r, Color("2a3a50"))
-		draw_circle(c + Vector2(0, r * 0.12), r * 0.62, Color("f1c9a0"))
-		draw_rect(Rect2(c + Vector2(-r * 0.66, -r * 0.62), Vector2(r * 1.32, r * 0.36)), Color("1e5aa8"))
-		draw_circle(c + Vector2(0, -r * 0.5), r * 0.1, Color("ff8a1f"))
-		for sx in [-1.0, 1.0]:
-			draw_circle(Vector2(c.x + sx * r * 0.25, c.y + r * 0.02), r * 0.06, Color("2a1d14"))
-		draw_line(c + Vector2(-r * 0.32, r * 0.3), c + Vector2(-r * 0.02, r * 0.24), Color("6b4a2e"), 3.0)
-		draw_line(c + Vector2(r * 0.32, r * 0.3), c + Vector2(r * 0.02, r * 0.24), Color("6b4a2e"), 3.0)
-		if broken:
-			draw_arc(Vector2(c.x, c.y + r * 0.54), r * 0.15, PI + 0.4, TAU - 0.4, 10, Color("7a3b2a"), 2.0)
-		else:
-			draw_arc(Vector2(c.x, c.y + r * 0.36), r * 0.16, 0.3, PI - 0.3, 10, Color("7a3b2a"), 2.0)

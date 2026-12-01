@@ -1,4 +1,6 @@
 extends Control
+
+const MechBuddy = preload("res://scripts/mech_buddy.gd")
 ## Menu principale con sfondo in stile disegno tecnico.
 
 func _ready() -> void:
@@ -42,12 +44,29 @@ func _ready() -> void:
 	box.add_child(status)
 
 	var version := Label.new()
-	version.text = "Prototipo 0.8"
+	version.text = "Prototipo 0.9"
 	version.add_theme_font_size_override("font_size", 14)
 	version.add_theme_color_override("font_color", Color(1, 1, 1, 0.4))
 	version.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	version.position -= Vector2(130, 30)
 	add_child(version)
+
+
+	# Mastro Volt saluta in basso a sinistra
+	var buddy = MechBuddy.new()
+	buddy.anchor_top = 1.0
+	buddy.anchor_bottom = 1.0
+	buddy.offset_left = 20
+	buddy.offset_right = 440
+	buddy.offset_top = -250
+	buddy.offset_bottom = -10
+	buddy.char_h = 200
+	buddy.bubble_w = 260
+	add_child(buddy)
+	if ready:
+		buddy.say("Ciao pilota! La macchina è pronta: andiamo a correre?", "happy")
+	else:
+		buddy.say("Ciao pilota! Io sono Mastro Volt. Vieni in officina a costruire la tua macchina!", "ok")
 
 
 func _add_button(parent: Control, text: String, cb: Callable) -> void:

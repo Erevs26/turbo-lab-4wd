@@ -230,7 +230,7 @@ func _refresh() -> void:
 		elif r["ready"]:
 			var info: Dictionary = r["info"]
 			var st: Dictionary = info["stats"]
-			txt = "[color=#%s][b]Pronta per la gara[/b][/color]\nStile %s · Velocità %d · Curve %d · Autonomia %d" % [
+			txt = "[color=#%s][b]Pronta per la gara[/b][/color]\nStile %s · Velocità %d · Curve %d · Batteria %d" % [
 				OK_COL.to_html(false), Game.STYLES[info["style"]]["name"], int(st["top"]), int(st["grip"]), int(st["autonomy"])]
 		else:
 			var miss: Array = r["missing"]
@@ -242,7 +242,7 @@ func _refresh() -> void:
 			elif r["overweight"]:
 				why = "Troppo pesante."
 			txt = "[color=#%s][b]Da completare[/b][/color]\n%s" % [WARN_COL.to_html(false), why]
-		(c["status"] as RichTextLabel).text = txt
+		(c["status"] as RichTextLabel).text = Game.it(txt)
 
 
 func _process(delta: float) -> void:

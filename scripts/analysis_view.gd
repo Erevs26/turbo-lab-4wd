@@ -51,7 +51,7 @@ func _font() -> Font:
 
 
 func _text(pos: Vector2, s: String, fs := 15, col := Color("1f2d3d"), w := -1.0, align := HORIZONTAL_ALIGNMENT_LEFT) -> void:
-	draw_string(_font(), pos, s, align, w, fs, col)
+	draw_string(_font(), pos, Game.it(s), align, w, fs, col)
 
 
 func _draw() -> void:
@@ -269,27 +269,81 @@ func _draw_bench() -> void:
 
 # ---------------------------------------------------------------- statistiche
 
+## Pagella: grafico a ragnatela con la macchina in uso e, tratteggiate, le altre macchine del garage.
 func _draw_stats() -> void:
 	var s: Dictionary = info["stats"]
-	var y := 40.0
 	var st: Dictionary = Game.STYLES[info["style"]]
-	_text(Vector2(30, y), "Stile: %s  ·  %s  ·  mossa speciale: %s" % [st["name"], st["desc"], st["special"]], 18, Color("e07b00"))
-	y += 36
-	for k in Game.STAT_KEYS:
-		_text(Vector2(30, y + 14), Game.STAT_NAMES[k], 16)
-		var w := size.x - 300
-		draw_rect(Rect2(200, y, w, 18), Color("e6ebf0"))
-		draw_rect(Rect2(200, y, w * float(s[k]) / 100.0, 18), Color("ff8a1f"))
-		_text(Vector2(210 + w, y + 14), str(roundi(s[k])), 16)
-		y += 32
-	y += 10
+	_text(Vector2(24, 34), "Stile: %s  ·  %s" % [st["name"], st["desc"]], 20, Color("e07b00"))
+	var c := Vector2(size.x * 0.36, size.y * 0.55)
+	var R := minf(size.x * 0.27, size.y * 0.36)
+	var keys: Array = Game.STAT_KEYS
+	var n := keys.size()
+	# griglia
+	for ring in [0.25, 0.5, 0.75, 1.0]:
+		var pts := PackedVector2Array()
+		for i in n + 1:
+			pts.append(c + _axis(i, n) * R * ring)
+		draw_polyline(pts, Color(0.12, 0.18, 0.24, 0.12 if ring < 1.0 else 0.3), 1.5, true)
+	for i in n:
+		draw_line(c, c + _axis(i, n) * R, Color(0.12, 0.18, 0.24, 0.12), 1.5)
+		var lp := c + _axis(i, n) * (R + 26)
+		_text(lp + Vector2(-60, 6), Game.STAT_NAMES[keys[i]], 15, Color("1f2d3d"), 120, HORIZONTAL_ALIGNMENT_CENTER)
+	# le altre macchine del garage
+	var legend := []
+	for si in Game.SLOT_COUNT:
+		if si == Game.active_slot:
+			continue
+		var b := Game.slot_build(si)
+		if not BL.missing(b).is_empty():
+			continue
+		var ss: Dictionary = BL.compute(b)["stats"]
+		var col := Game.slot_color(si)
+		var pts2 := PackedVector2Array()
+		for i in n + 1:
+			pts2.append(c + _axis(i, n) * R * clampf(float(ss[keys[i % n]]) / 100.0, 0.03, 1.0))
+		for k in pts2.size() - 1:
+			if k % 1 == 0:
+				_dash(pts2[k], pts2[k + 1], Color(col, 0.85))
+		legend.append(["Macchina %d" % (si + 1), col, true])
+	# macchina in uso
+	var poly := PackedVector2Array()
+	for i in n:
+		poly.append(c + _axis(i, n) * R * clampf(float(s[keys[i]]) / 100.0, 0.03, 1.0))
+	draw_colored_polygon(poly, Color(1.0, 0.54, 0.12, 0.3))
+	var outline := poly.duplicate()
+	outline.append(poly[0])
+	draw_polyline(outline, Color("ff8a1f"), 3.0, true)
+	for p in poly:
+		draw_circle(p, 4.5, Color("ff8a1f"))
+	legend.push_front(["Questa macchina", Color("ff8a1f"), false])
+	# valori e legenda
+	var x := size.x * 0.68
+	var y := 80.0
+	for k in keys:
+		_text(Vector2(x, y + 14), Game.STAT_NAMES[k], 16)
+		var w := size.x - x - 70
+		draw_rect(Rect2(x + 100, y + 2, w - 100, 14), Color("e6ebf0"))
+		draw_rect(Rect2(x + 100, y + 2, (w - 100) * float(s[k]) / 100.0, 14), Color("ff8a1f"))
+		_text(Vector2(x + w + 8, y + 15), str(roundi(s[k])), 16)
+		y += 30
+	y += 16
+	for lg in legend:
+		draw_line(Vector2(x, y), Vector2(x + 30, y), lg[1], 3.0)
+		_text(Vector2(x + 40, y + 6), lg[0] + (" (tratteggiata)" if lg[2] else ""), 14, Color("1f2d3d"))
+		y += 24
 	var miss := BL.missing(build)
 	if not miss.is_empty():
-		_text(Vector2(30, y), "Mancano: " + ", ".join(miss), 15, Color("d43c3c"), size.x - 60)
-		y += 24
-	elif not circuit.get("errors", []).is_empty():
-		_text(Vector2(30, y), "Il circuito ha %d errori: controlla il Cablaggio." % circuit["errors"].size(), 15, Color("d43c3c"))
-		y += 24
-	for w in circuit.get("warnings", []):
-		_text(Vector2(30, y), "⚠ " + w["text"], 14, Color("c26a00"), size.x - 60)
-		y += 22
+		_text(Vector2(24, size.y - 20), "Mancano: " + ", ".join(miss) + ". I valori sono provvisori.", 15, Color("d43c3c"), size.x - 48)
+
+
+func _axis(i: int, n: int) -> Vector2:
+	return Vector2.from_angle(-PI * 0.5 + TAU * float(i % n) / float(n))
+
+
+func _dash(a: Vector2, b: Vector2, col: Color) -> void:
+	var L := a.distance_to(b)
+	var d := (b - a) / maxf(L, 0.001)
+	var u := 0.0
+	while u < L:
+		draw_line(a + d * u, a + d * minf(u + 8.0, L), col, 2.0)
+		u += 14.0

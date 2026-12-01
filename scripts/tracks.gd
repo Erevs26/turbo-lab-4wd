@@ -154,3 +154,26 @@ static func pick(choice: String) -> String:
 	if choice == "random" or choice == "":
 		return TRACKS[randi() % TRACKS.size()]["id"]
 	return get_track(choice)["id"]
+
+
+## Cosa serve alla macchina su ogni pista: [statistica, minimo, perché, come migliorarla].
+const NEEDS := {
+	"prato": [["grip", 35, "c'è una esse stretta", "gomme morbide o rullini più grandi"],
+		["stab", 30, "c'è un salto", "smorzatori o pezzi pesanti più in basso"]],
+	"deserto": [["top", 40, "le curve sono larghe e veloci", "un motore con più giri o un rapporto più lungo"]],
+	"neve": [["grip", 55, "ci sono tornanti stretti", "gomme morbide, rullini grandi o un alettone"]],
+	"notte": [["top", 35, "i rettilinei sono lunghissimi", "un motore veloce o una carrozzeria che buca l'aria"],
+		["stab", 35, "ci sono due salti", "smorzatori o rullini doppi"]],
+	"spiaggia": [["grip", 40, "ci sono due curvoni", "gomme con più presa"],
+		["top", 30, "il lungomare è veloce", "un motore con più giri"]],
+	"random": [["top", 30, "potrebbe toccarti una pista veloce", "un motore con più giri"],
+		["grip", 35, "potrebbe toccarti una pista con curve strette", "gomme morbide"],
+		["stab", 30, "quasi tutte le piste hanno salti", "smorzatori"],
+		["autonomy", 25, "nessuna pista ti aspetta se resti a secco", "una batteria con più mAh"]],
+}
+
+
+static func track_name(choice: String) -> String:
+	if choice == "random" or choice == "":
+		return "Pista a sorpresa"
+	return get_track(choice)["name"]

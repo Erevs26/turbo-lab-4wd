@@ -440,8 +440,8 @@ static func check_circuit(build: Dictionary) -> Dictionary:
 	if V > float(E["vmax"]):
 		fx["esc_burn"] = V / float(E["vmax"]) - 1.0
 		warnings.append({"level": "bad", "mount": esc, "mounts": [esc, bat],
-			"text": "La batteria da %.1f V è troppo forte per la %s (regge %.1f V): durante la gara la scheda può bruciarsi." % [V, E["name"], float(E["vmax"])],
-			"fix": "Monta una scheda che regga più tensione (8 A Freno arriva a 12 V) o una batteria più bassa."})
+			"text": "La batteria da %.1f V è troppo forte per la %s, che regge solo %.1f V: in gara può bruciarsi." % [V, E["name"], float(E["vmax"])],
+			"fix": "Prendi una scheda che regga più volt (la 8 A Freno arriva a 12 V) o una batteria con meno volt."})
 	elif V < float(E["vmin"]):
 		res["power_scale"] *= 0.6
 		fx["esc_weak"] = true
@@ -453,8 +453,8 @@ static func check_circuit(build: Dictionary) -> Dictionary:
 		res["overvolt"] = true
 		fx["motor_burn"] = V / float(M["vmax"]) - 1.0
 		warnings.append({"level": "bad", "mount": "motor", "mounts": ["motor", bat],
-			"text": "%.1f V sono troppi per il %s (massimo %.1f V): va fortissimo, ma ogni giro rischia di bruciarsi e finire la gara." % [V, M["name"], float(M["vmax"])],
-			"fix": "Per questa batteria serve un motore da 6–7 V, oppure tieni il motore e usa pile stilo o una LiPo 1S."})
+			"text": "%.1f V sono troppi per il %s (al massimo %.1f V): va fortissimo, ma rischia di bruciarsi e fermarsi in gara." % [V, M["name"], float(M["vmax"])],
+			"fix": "Con questa batteria serve un motore da 6 o 7 V. Oppure tieni il motore e usa pile stilo o una LiPo 1S."})
 	elif V < float(M["vnom"]) * 0.7:
 		res["power_scale"] *= 0.8
 		warnings.append({"level": "warn", "mount": "motor", "mounts": ["motor", bat],
@@ -464,7 +464,7 @@ static func check_circuit(build: Dictionary) -> Dictionary:
 	if run_current > float(E["imax"]):
 		fx["esc_heat"] = run_current / float(E["imax"])
 		warnings.append({"level": "bad" if fx["esc_heat"] > 1.6 else "warn", "mount": esc, "mounts": [esc, "motor"],
-			"text": "Il motore chiede %.1f A ma la %s ne regge %.1f: in gara si scalda e taglia la potenza." % [run_current, E["name"], float(E["imax"])],
+			"text": "Il motore chiede troppa corrente alla %s (%.1f A, ma lei ne regge %.1f): in gara si scalda e perde forza." % [E["name"], run_current, float(E["imax"])],
 			"fix": "Monta una scheda più forte o un motore che consumi meno."})
 	if sw != "" and run_current > float(part(build["mounts"][sw])["imax"]):
 		res["power_scale"] *= 0.95
@@ -474,7 +474,7 @@ static func check_circuit(build: Dictionary) -> Dictionary:
 	if run_current > float(B["imax"]):
 		fx["sag"] = run_current / float(B["imax"])
 		warnings.append({"level": "warn", "mount": bat, "mounts": [bat, "motor"],
-			"text": "La batteria fatica a dare %.1f A: parte bene ma si siede presto e consuma di più." % run_current,
+			"text": "La batteria fa fatica a dare tutta la corrente che serve (%.1f A): parte bene ma si stanca presto." % run_current,
 			"fix": "Le pile ricaricabili e le LiPo danno molta più corrente delle alcaline."})
 	# chip
 	var has5: bool = E.get("reg5", false)
@@ -482,12 +482,12 @@ static func check_circuit(build: Dictionary) -> Dictionary:
 		if V > float(C["vmax"]):
 			fx["chip_glitch"] = 1.0
 			warnings.append({"level": "bad", "mount": "chip", "mounts": ["chip", esc],
-				"text": "La scheda non ha l'uscita 5 V, così il chip prende %.1f V dalla batteria (ne regge %.1f): si scalda e ogni tanto si blocca." % [V, float(C["vmax"])],
+				"text": "La scheda non ha l'uscita 5 V, così il chip prende %.1f V dalla batteria, ma ne regge %.1f: ogni tanto si blocca." % [V, float(C["vmax"])],
 				"fix": "Monta una scheda con l'uscita 5 V o il Chip Radio, che regge fino a 12 V."})
 		elif V < float(C["vmin"]):
 			fx["chip_glitch"] = 0.6
 			warnings.append({"level": "bad", "mount": "chip", "mounts": ["chip", bat],
-				"text": "Il chip riceve solo %.1f V (gliene servono %.1f): si riavvia di continuo e i comandi arrivano in ritardo." % [V, float(C["vmin"])],
+				"text": "Il chip riceve solo %.1f V, ma gliene servono %.1f: si spegne e riaccende, e i comandi arrivano in ritardo." % [V, float(C["vmin"])],
 				"fix": "Monta una scheda con l'uscita 5 V."})
 	# sensori
 	var sensors := []

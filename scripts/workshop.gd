@@ -1,5 +1,6 @@
 extends Control
-## Officina: montaggio pezzo per pezzo, carrozzeria, analisi e consigli del meccanico (i cavi si collegano da soli).
+## Officina: montaggio pezzo per pezzo, carrozzeria, analisi, prova sul rullo
+## e Mastro Volt che spiega tutto con parole semplici (i cavi si collegano da soli).
 
 const BL = preload("res://scripts/build_logic.gd")
 const Catalog = preload("res://scripts/catalog.gd")
@@ -8,7 +9,10 @@ const Guide = preload("res://scripts/guide.gd")
 const AnalysisView = preload("res://scripts/analysis_view.gd")
 const Bench = preload("res://scripts/bench_scene.gd")
 const Mechanic = preload("res://scripts/mechanic.gd")
-
+const Buddy = preload("res://scripts/mech_buddy.gd")
+const Sfx = preload("res://scripts/sfx.gd")
+const PartInfo = preload("res://scripts/part_info.gd")
+const Tracks = preload("res://scripts/tracks.gd")
 
 const INK := Color("1f2d3d")
 const MUTED := Color("6b7a8c")
@@ -17,28 +21,49 @@ const WARN_COL := Color("c26a00")
 const BAD_COL := Color("d43c3c")
 
 const TABS := [["montaggio", "Montaggio"], ["carrozzeria", "Carrozzeria"], ["analisi", "Analisi"]]
+const BENCH_LEN := 10.0
+const SCREW_CATS := ["motore", "ingranaggi", "batteria", "interruttore", "scheda", "chip", "sensore", "smorzatore"]
 
 var build: Dictionary
 var tab := "montaggio"
 var cur_cat := "telaio"
 var selected_part := ""
 var selected_mount := ""
-var verified := false
-var verify_result := {}
 var body_view := 0  # 0 trasparente, 1 nascosta, 2 piena
-var analysis_mode := "balance"
+var analysis_mode := "stats"
 var last_step := -1
 var t := 0.0
-var mech_face: MechFace
 var mech_tips: Array = []
 var tip_mounts: Array = []
 var tip_level := "warn"
 var tip_t := 0.0
+var tip_cycle := 0
+var show_tech := false
+var undo_stack: Array = []
+var event_hold := 0.0        # per quanto il fumetto tiene un messaggio importante
+var compare_res := {}
+
+# prova sul rullo
+var bench_on := false
+var bench_time := 0.0
+var bench_v := 0.0
+var bench_vt := 1.0
+var bench_a := 1.0
+var bench_fx := {}
+var bench_state := {}
+var bench_show := 0.0
+var bench_rollers: Node3D
+var bench_smoke: CPUParticles3D
+var bench_msg := ""
+var bench_msg_t := 0.0
 
 # nodi
 var tab_buttons := {}
 var level_btn: Button
+var track_btn: Button
 var race_btn: Button
+var undo_btn: Button
+var bench_btn: Button
 var left_box: VBoxContainer
 var view3d: Control
 var overlay: Control
@@ -56,6 +81,8 @@ var preview_root: Node3D
 var preview_cam: Camera3D
 var preview_id := ""
 var preview_dist := 1.0
+var buddy: Buddy
+var sfx: Sfx
 
 # camera
 var yaw := 0.8
@@ -70,6 +97,8 @@ func _ready() -> void:
 	build = Game.build
 	if not Game.tutorial_done:
 		Game.level = "apprendista"
+	sfx = Sfx.new()
+	add_child(sfx)
 	_build_ui()
 	_build_world()
 	analysis.setup(build)
@@ -90,6 +119,8 @@ func _ready() -> void:
 				_select_part(sp["id"])
 		if a.begins_with("--yaw="):
 			yaw = float(a.substr(6))
+		if a == "--bench":
+			_start_bench.call_deferred()
 
 
 # ================================================================ interfaccia
@@ -114,32 +145,41 @@ func _build_ui() -> void:
 	root.add_child(top)
 	var back := Button.new()
 	back.text = "◄ Garage"
+	back.custom_minimum_size = Vector2(0, 52)
 	back.pressed.connect(func():
 		Game.save_game()
 		get_tree().change_scene_to_file("res://scenes/garage.tscn"))
 	top.add_child(back)
 	var sp0 := Control.new()
-	sp0.custom_minimum_size.x = 10
+	sp0.custom_minimum_size.x = 6
 	top.add_child(sp0)
 	for tb in TABS:
 		var b := Button.new()
 		b.text = tb[1]
 		b.toggle_mode = true
 		b.theme_type_variation = "CatButton"
-		b.custom_minimum_size = Vector2(130, 44)
-		b.pressed.connect(_set_tab.bind(tb[0]))
+		b.custom_minimum_size = Vector2(132, 52)
+		b.pressed.connect(func():
+			sfx.play("tap")
+			_set_tab(tb[0]))
 		top.add_child(b)
 		tab_buttons[tb[0]] = b
 	var sp := Control.new()
 	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(sp)
+	track_btn = Button.new()
+	track_btn.theme_type_variation = "CatButton"
+	track_btn.custom_minimum_size = Vector2(0, 52)
+	track_btn.pressed.connect(_cycle_track)
+	top.add_child(track_btn)
 	level_btn = Button.new()
 	level_btn.theme_type_variation = "CatButton"
+	level_btn.custom_minimum_size = Vector2(0, 52)
 	level_btn.pressed.connect(_cycle_level)
 	top.add_child(level_btn)
 	race_btn = Button.new()
 	race_btn.text = "IN GARA ►"
-	race_btn.custom_minimum_size = Vector2(150, 44)
+	race_btn.custom_minimum_size = Vector2(150, 52)
 	race_btn.pressed.connect(_go_race)
 	top.add_child(race_btn)
 
@@ -148,9 +188,9 @@ func _build_ui() -> void:
 	main.add_theme_constant_override("separation", 8)
 	root.add_child(main)
 
-	# sinistra
+	# sinistra: vassoio dei pezzi
 	var lp := PanelContainer.new()
-	lp.custom_minimum_size.x = 300
+	lp.custom_minimum_size.x = 320
 	main.add_child(lp)
 	var lscroll := ScrollContainer.new()
 	lscroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -160,7 +200,7 @@ func _build_ui() -> void:
 	left_box.add_theme_constant_override("separation", 6)
 	lscroll.add_child(left_box)
 
-	# centro
+	# centro: la macchina in 3D, Mastro Volt e la prova sul rullo
 	var center := Control.new()
 	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	center.clip_contents = true
@@ -184,18 +224,46 @@ func _build_ui() -> void:
 	view3d.add_child(overlay)
 	var vbtns := HBoxContainer.new()
 	vbtns.position = Vector2(8, 8)
+	vbtns.add_theme_constant_override("separation", 6)
 	view3d.add_child(vbtns)
 	body_btn = _small_btn(vbtns, "Carrozzeria: trasparente", func():
 		body_view = (body_view + 1) % 3
 		_rebuild_car())
-	_small_btn(vbtns, "＋", func(): dist = clampf(dist - 0.4, 1.6, 6.0))
-	_small_btn(vbtns, "－", func(): dist = clampf(dist + 0.4, 1.6, 6.0))
+	_small_btn(vbtns, "  +  ", func(): dist = clampf(dist - 0.4, 1.6, 6.0))
+	_small_btn(vbtns, "  −  ", func(): dist = clampf(dist + 0.4, 1.6, 6.0))
+	undo_btn = _small_btn(vbtns, "↶ Annulla", _undo)
+	bench_btn = Button.new()
+	bench_btn.text = "► PROVA SUL RULLO"
+	bench_btn.add_theme_font_size_override("font_size", 18)
+	bench_btn.anchor_left = 1.0
+	bench_btn.anchor_right = 1.0
+	bench_btn.anchor_top = 1.0
+	bench_btn.anchor_bottom = 1.0
+	bench_btn.offset_left = -236
+	bench_btn.offset_right = -8
+	bench_btn.offset_top = -64
+	bench_btn.offset_bottom = -10
+	bench_btn.pressed.connect(func():
+		if bench_on:
+			_end_bench(true)
+		else:
+			_start_bench())
+	view3d.add_child(bench_btn)
+	buddy = Buddy.new()
+	buddy.anchor_top = 1.0
+	buddy.anchor_bottom = 1.0
+	buddy.offset_left = 0
+	buddy.offset_right = 400
+	buddy.offset_top = -250
+	buddy.offset_bottom = -4
+	buddy.char_h = 190
+	buddy.bubble_w = 250
+	view3d.add_child(buddy)
 	analysis = AnalysisView.new()
 	analysis.set_anchors_preset(Control.PRESET_FULL_RECT)
-	analysis.bench_finished.connect(_on_bench_finished)
 	center.add_child(analysis)
 
-	# destra
+	# destra: consigli e scheda del pezzo
 	var right := VBoxContainer.new()
 	right.custom_minimum_size.x = 300
 	right.add_theme_constant_override("separation", 8)
@@ -205,20 +273,7 @@ func _build_ui() -> void:
 	right.add_child(gp)
 	var gv := VBoxContainer.new()
 	gp.add_child(gv)
-	# il meccanico: faccia, nome e consigli
-	var mh := HBoxContainer.new()
-	mh.add_theme_constant_override("separation", 8)
-	gv.add_child(mh)
-	mech_face = MechFace.new()
-	mech_face.custom_minimum_size = Vector2(54, 54)
-	mh.add_child(mech_face)
-	var mv := VBoxContainer.new()
-	mv.add_theme_constant_override("separation", 0)
-	mv.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	mv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	mh.add_child(mv)
-	_label(mv, Mechanic.NAME, 17).autowrap_mode = TextServer.AUTOWRAP_OFF
-	_label(mv, "il meccanico dell'officina", 13, MUTED).autowrap_mode = TextServer.AUTOWRAP_OFF
+	_label(gv, "CONSIGLI DI MASTRO VOLT", 15, Color("2a6fb0")).autowrap_mode = TextServer.AUTOWRAP_OFF
 	guide_text = _rich(gv)
 	guide_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	guide_text.meta_clicked.connect(_on_tip_clicked)
@@ -232,6 +287,7 @@ func _build_ui() -> void:
 	_build_preview(iv)
 	info_text = _rich(iv)
 	info_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	info_text.meta_clicked.connect(_on_info_meta)
 	info_buttons = HBoxContainer.new()
 	iv.add_child(info_buttons)
 
@@ -240,9 +296,9 @@ func _rich(parent: Control) -> RichTextLabel:
 	var r := RichTextLabel.new()
 	r.bbcode_enabled = true
 	r.scroll_active = true
-	r.add_theme_font_size_override("normal_font_size", 15)
-	r.add_theme_font_size_override("bold_font_size", 17)
-	r.add_theme_font_size_override("italics_font_size", 14)
+	r.add_theme_font_size_override("normal_font_size", 16)
+	r.add_theme_font_size_override("bold_font_size", 18)
+	r.add_theme_font_size_override("italics_font_size", 15)
 	parent.add_child(r)
 	return r
 
@@ -251,7 +307,8 @@ func _small_btn(parent: Control, text: String, cb: Callable) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.theme_type_variation = "CatButton"
-	b.add_theme_font_size_override("font_size", 15)
+	b.custom_minimum_size = Vector2(52, 48)
+	b.add_theme_font_size_override("font_size", 17)
 	b.pressed.connect(cb)
 	parent.add_child(b)
 	return b
@@ -273,6 +330,8 @@ func _clear(c: Control) -> void:
 
 
 func _set_tab(p_tab: String) -> void:
+	if bench_on:
+		_end_bench(true)
 	tab = p_tab
 	for k in tab_buttons:
 		tab_buttons[k].button_pressed = (k == tab)
@@ -301,26 +360,31 @@ func _fill_left() -> void:
 func _fill_parts() -> void:
 	var grid := GridContainer.new()
 	grid.columns = 3
-	grid.add_theme_constant_override("h_separation", 4)
-	grid.add_theme_constant_override("v_separation", 4)
+	grid.add_theme_constant_override("h_separation", 5)
+	grid.add_theme_constant_override("v_separation", 5)
 	left_box.add_child(grid)
 	var has_ch := not BL.chassis(build).is_empty()
 	for c in Catalog.CATEGORIES:
+		if c["id"] == "carrozzeria" or c["id"] == "alettone":
+			continue
 		var b := Button.new()
-		b.text = c["name"]
+		b.text = {"Schede motore": "Schede", "Interruttori": "Interrutt."}.get(c["name"], c["name"])
 		b.toggle_mode = true
 		b.button_pressed = c["id"] == cur_cat
 		b.theme_type_variation = "CatButton"
-		b.add_theme_font_size_override("font_size", 13)
-		b.custom_minimum_size = Vector2(90, 36)
+		b.add_theme_font_size_override("font_size", 14)
+		b.custom_minimum_size = Vector2(97, 48)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.clip_text = true
 		b.disabled = not has_ch and c["id"] != "telaio"
 		b.pressed.connect(func():
+			sfx.play("tap")
 			cur_cat = c["id"]
 			selected_part = ""
 			_fill_left()
 			_show_info())
 		grid.add_child(b)
-	_label(left_box, "Tocca un pezzo, poi tocca un aggancio verde sulla macchina.", 13, MUTED)
+	_label(left_box, "① Tocca un pezzo   ② Tocca il cerchio verde sulla macchina", 14, Color("2a6fb0"))
 	for p in BL.parts_in(cur_cat):
 		left_box.add_child(_part_button(p))
 
@@ -332,14 +396,14 @@ func _part_button(p: Dictionary, cb := Callable()) -> Button:
 	b.theme_type_variation = "CatButton"
 	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	b.add_theme_font_size_override("font_size", 14)
+	b.add_theme_font_size_override("font_size", 15)
 	var n_mounted := 0
 	for m in build["mounts"]:
 		if build["mounts"][m] == p["id"]:
 			n_mounted += 1
 	var tag := ("   ✔ montato ×%d" % n_mounted) if n_mounted > 1 else ("   ✔ montato" if n_mounted == 1 else "")
-	b.text = "%s%s\n%s · %d g" % [p["name"], tag, _short_spec(p), int(p["weight"])]
-	b.custom_minimum_size.y = 58
+	b.text = "%s%s\n%s" % [p["name"], tag, PartInfo.line(p)]
+	b.custom_minimum_size.y = 72
 	if cb.is_valid():
 		b.pressed.connect(cb)
 	else:
@@ -347,41 +411,10 @@ func _part_button(p: Dictionary, cb := Callable()) -> Button:
 	return b
 
 
-func _short_spec(p: Dictionary) -> String:
-	match p["cat"]:
-		"telaio":
-			return p["specs"]["Motore"] + ", passo " + p["specs"]["Passo"]
-		"motore":
-			return "%d giri/V · coppia %.2f · %.0f V" % [int(p["kv"]), float(p["kt"]), float(p["vnom"])]
-		"ingranaggi":
-			return "rapporto %s:1" % str(p["ratio"]).replace(".", ",")
-		"gomme":
-			return "Ø %d mm · aderenza %.2f" % [int(p["dia"]), float(p["mu"])]
-		"rullini":
-			return "Ø %d mm" % roundi(float(p["size"]) * 200)
-		"batteria":
-			return "%.1f V · %d mAh · %d A" % [float(p["volt"]), int(p["mah"]), int(p["imax"])]
-		"interruttore":
-			return "max %d A" % int(p["imax"])
-		"scheda":
-			return "%.0f–%.0f V · %.1f A%s" % [float(p["vmin"]), float(p["vmax"]), float(p["imax"]), " · 5V" if p["reg5"] else ""]
-		"chip":
-			return "%.1f–%.1f V · reattività %d" % [float(p["vmin"]), float(p["vmax"]), int(p["react"])]
-		"sensore":
-			return "%.0f–%.1f V" % [float(p["vmin"]), float(p["vmax"])]
-		"smorzatore":
-			return "stabilità +%d" % int(p["stab"])
-		"carrozzeria":
-			return "Cx %.2f · carico %d" % [float(p["cd"]), int(p["df"])]
-		"alettone":
-			return "carico +%d · resistenza %+.2f" % [int(p["df"]), float(p["cd"])]
-	return ""
-
-
 func _fill_body() -> void:
 	_label(left_box, "CARROZZERIA", 18)
 	if BL.chassis(build).is_empty():
-		_label(left_box, "Prima monta un telaio.", 15, WARN_COL)
+		_label(left_box, "Prima monta un telaio.", 16, WARN_COL)
 		return
 	for p in BL.parts_in("carrozzeria"):
 		var b := _part_button(p, _mount_direct.bind("body", p["id"]))
@@ -396,8 +429,12 @@ func _fill_body() -> void:
 	var nb := Button.new()
 	nb.text = "Togli l'alettone"
 	nb.theme_type_variation = "CatButton"
+	nb.custom_minimum_size.y = 48
+	nb.disabled = not build["mounts"].has("wing")
 	nb.pressed.connect(func():
+		_push_undo()
 		BL.do_unmount(build, "wing")
+		sfx.play("pop")
 		_changed(true))
 	left_box.add_child(nb)
 	_label(left_box, "COLORE", 18)
@@ -406,7 +443,7 @@ func _fill_body() -> void:
 	left_box.add_child(cg)
 	for col in Game.body_colors:
 		var sw := Button.new()
-		sw.custom_minimum_size = Vector2(56, 40)
+		sw.custom_minimum_size = Vector2(64, 48)
 		var sb := StyleBoxFlat.new()
 		sb.bg_color = col
 		sb.set_corner_radius_all(8)
@@ -415,8 +452,10 @@ func _fill_body() -> void:
 		for st in ["normal", "hover", "pressed"]:
 			sw.add_theme_stylebox_override(st, sb)
 		sw.pressed.connect(func():
+			_push_undo()
 			Game.body_color = col
 			Game.save_game()
+			sfx.play("tap")
 			_rebuild_car()
 			_fill_left())
 		cg.add_child(sw)
@@ -424,42 +463,44 @@ func _fill_body() -> void:
 
 func _fill_analysis() -> void:
 	_label(left_box, "ANALISI", 18)
-	for pair in [["balance", "Baricentro e pesi"], ["motor", "Curve del motore"], ["bench", "Banco a rulli"], ["stats", "Statistiche"]]:
+	for pair in [["stats", "Pagella della macchina"], ["balance", "Pesi e baricentro"], ["motor", "Motori a confronto"]]:
 		var b := Button.new()
 		b.text = pair[1]
 		b.toggle_mode = true
 		b.theme_type_variation = "CatButton"
 		b.button_pressed = analysis_mode == pair[0]
-		b.custom_minimum_size.y = 46
+		b.custom_minimum_size.y = 52
 		b.pressed.connect(func():
+			sfx.play("tap")
 			analysis_mode = pair[0]
 			analysis.mode = pair[0]
 			analysis.queue_redraw()
 			_fill_left())
 		left_box.add_child(b)
 	analysis.mode = analysis_mode
-	if analysis_mode == "bench":
-		var sb := Button.new()
-		sb.text = "AVVIA PROVA"
-		sb.custom_minimum_size.y = 50
-		sb.disabled = not BL.missing(build).is_empty()
-		sb.pressed.connect(func(): analysis.start_bench())
-		left_box.add_child(sb)
-		if sb.disabled:
-			_label(left_box, "Per il banco serve la macchina completa.", 14, WARN_COL)
-	_label(left_box, "La pista di prova arriverà con la gara in 3D.", 13, MUTED)
+	var hint := {
+		"stats": "La ragnatela mostra in cosa è brava la macchina: più è grande, meglio è. Le linee tratteggiate sono le altre macchine del garage.",
+		"balance": "Il mirino arancione è il baricentro: il punto dove si concentra il peso.",
+		"motor": "Ogni linea è un motore: più è lunga verso destra, più gira veloce. Più parte in alto, più ha forza.",
+	}
+	_label(left_box, hint.get(analysis_mode, ""), 15, MUTED)
 
 
 # ---------------------------------------------------------------- azioni
 
 func _select_part(id: String) -> void:
+	if bench_on:
+		return
+	sfx.play("tap")
 	var p := BL.part(id)
 	if p["cat"] == "telaio":
 		if BL.chassis(build).is_empty() or build["mounts"]["chassis"] == id:
 			if BL.chassis(build).is_empty():
+				_push_undo()
 				BL.do_mount(build, "chassis", id)
 				_changed(true)
-				_pop("chassis")
+				_pop("chassis", p)
+				_buddy_event("Ottimo telaio! Ora scegliamo il motore.", "happy")
 			selected_part = ""
 			_show_info()
 			_fill_left()
@@ -476,9 +517,58 @@ func _select_part(id: String) -> void:
 		return
 	selected_part = "" if selected_part == id else id
 	selected_mount = ""
+	compare_res = {}
+	if selected_part != "":
+		compare_res = Mechanic.compare(build, _hypo_build(selected_part), p)
+		_buddy_compare()
 	_show_info()
 	_fill_left()
 	overlay.queue_redraw()
+
+
+## Copia della macchina con il pezzo montato dove andrebbe (per l'anteprima).
+func _hypo_build(id: String) -> Dictionary:
+	var p := BL.part(id)
+	var hb := {"mounts": build["mounts"].duplicate(), "wires": []}
+	var md := BL.mounts_def(build)
+	var valid := []
+	for m in md:
+		if BL.can_mount(build, m, id) == "":
+			valid.append(m)
+	if valid.is_empty():
+		return hb
+	if p["cat"] == "gomme" or p["cat"] == "rullini" or p["cat"] == "smorzatore":
+		for m in valid:
+			BL.do_mount(hb, m, id)
+		return hb
+	var target: String = valid[0]
+	for m in valid:
+		if hb["mounts"].has(m):
+			target = m
+			break
+	if not hb["mounts"].has(target):
+		for m in valid:
+			if str(m).contains("center"):
+				target = m
+	BL.do_mount(hb, target, id)
+	return hb
+
+
+func _buddy_compare() -> void:
+	if compare_res.is_empty() or compare_res["say"] == "":
+		return
+	match Game.level:
+		"ingegnere":
+			return
+		"tecnico":
+			if not compare_res["new_bad"].is_empty():
+				_buddy_event("Mmh… sei sicuro di questo pezzo? Guarda bene i numeri.", "think")
+				sfx.play("bad")
+			return
+	var mood: String = compare_res["mood"]
+	_buddy_event(compare_res["say"], mood)
+	if mood == "bad" or mood == "warn":
+		sfx.play("bad")
 
 
 func _mount_direct(mount_id: String, id: String) -> void:
@@ -486,10 +576,12 @@ func _mount_direct(mount_id: String, id: String) -> void:
 	if why != "":
 		_toast(why)
 		return
+	_push_undo()
 	BL.do_mount(build, mount_id, id)
 	selected_part = ""
 	_changed(true)
-	_pop(mount_id)
+	_pop(mount_id, BL.part(id))
+	_after_mount(BL.part(id))
 
 
 func _try_mount(mount_id: String) -> void:
@@ -497,50 +589,118 @@ func _try_mount(mount_id: String) -> void:
 	if why != "":
 		_toast(why)
 		return
+	_push_undo()
 	BL.do_mount(build, mount_id, selected_part)
 	var p := BL.part(selected_part)
-	# per gomme e rullini il pezzo resta selezionato: si montano a quattro a quattro
+	# per gomme, rullini, smorzatori e sensori il pezzo resta selezionato: se ne montano tanti
 	if p["cat"] != "gomme" and p["cat"] != "rullini" and p["cat"] != "smorzatore" and p["cat"] != "sensore":
 		selected_part = ""
 	_changed(true)
-	_pop(mount_id)
+	_pop(mount_id, p)
+	_after_mount(p)
+
+
+func _after_mount(p: Dictionary) -> void:
+	if Game.level == "ingegnere":
+		return
+	var tl := Mechanic.tips(build)
+	var w := Mechanic.worst(tl)
+	if w == "bad" and Game.level == "apprendista":
+		_buddy_event(Mechanic.short(tl[0]), "bad")
+		return
+	var nice := ["Fatto!", "Perfetto!", "Ecco qua!", "Ben montato!"]
+	var msg: String = nice[randi() % nice.size()] + " " + p["name"] + " al suo posto."
+	if p["cat"] == "gomme" or p["cat"] == "rullini":
+		var n := 0
+		for m in build["mounts"]:
+			if BL.part(build["mounts"][m]).get("cat", "") == p["cat"]:
+				n += 1
+		msg = ("%d su 4! Continua così." % n) if n < 4 else "Tutte e 4 montate. Bravo!"
+	_buddy_event(msg, "happy")
 
 
 func _unmount(mount_id: String) -> void:
+	_push_undo()
 	BL.do_unmount(build, mount_id)
 	selected_mount = ""
+	sfx.play("pop")
 	_changed(true)
 
 
-func _pop(mount_id: String) -> void:
+func _push_undo() -> void:
+	undo_stack.append({"mounts": build["mounts"].duplicate(), "color": Game.body_color})
+	if undo_stack.size() > 40:
+		undo_stack.pop_front()
+
+
+func _undo() -> void:
+	if undo_stack.is_empty() or bench_on:
+		return
+	var snap: Dictionary = undo_stack.pop_back()
+	build["mounts"] = snap["mounts"]
+	BL.auto_wire(build)
+	Game.body_color = snap["color"]
+	selected_part = ""
+	selected_mount = ""
+	sfx.play("pop", 0.8)
+	_changed(true)
+	_buddy_event("Fatto: ho rimesso tutto com'era prima.", "ok")
+
+
+## Il pezzo appena montato scende dall'alto, rimbalza e fa "clic" (più l'avvitatore per i pezzi con le viti).
+func _pop(mount_id: String, p: Dictionary) -> void:
 	await get_tree().process_frame
 	var n := car_root.get_node_or_null(mount_id)
-	if n:
-		n.scale = Vector3.ONE * 1.3
-		var tw := create_tween()
-		tw.tween_property(n, "scale", Vector3.ONE, 0.25).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	if n == null:
+		sfx.play("click")
+		return
+	var y0: float = n.position.y
+	n.position.y = y0 + 0.55
+	n.scale = Vector3.ONE * 1.15
+	var tw := create_tween()
+	tw.tween_property(n, "position:y", y0, 0.42).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
+	tw.parallel().tween_property(n, "scale", Vector3.ONE, 0.42)
+	await get_tree().create_timer(0.16).timeout
+	sfx.play("click")
+	if SCREW_CATS.has(p.get("cat", "")):
+		await get_tree().create_timer(0.18).timeout
+		sfx.play("drill")
 
 
 func _toast(msg: String) -> void:
-	info_text.text = "[color=#c26a00][b]%s[/b][/color]" % msg
-
-
-func _on_bench_finished() -> void:
-	if not Game.bench_done:
-		Game.bench_done = true
-		Game.save_game()
-	_update_guide()
+	info_text.text = Game.it("[color=#c26a00][b]%s[/b][/color]" % msg)
+	sfx.play("bad")
+	_buddy_event(msg, "warn")
 
 
 func _cycle_level() -> void:
 	if not Game.tutorial_done:
-		_toast("Completa prima la macchina del tutorial in modalità Apprendista: poi potrai scegliere il livello.")
+		_toast("Prima finisci la macchina del manuale: poi potrai cambiare livello.")
 		return
 	var order := ["apprendista", "tecnico", "ingegnere"]
 	Game.level = order[(order.find(Game.level) + 1) % 3]
 	Game.save_game()
+	sfx.play("tap")
+	event_hold = 0.0
 	_update_guide()
 	_fill_left()
+
+
+func _cycle_track() -> void:
+	var order := ["random"]
+	for tr in Tracks.TRACKS:
+		order.append(tr["id"])
+	Game.track_choice = order[(order.find(Game.track_choice) + 1) % order.size()]
+	Game.save_game()
+	sfx.play("tap")
+	_update_guide()
+	if Game.level != "ingegnere" and not BL.missing(build).is_empty():
+		_buddy_event("Pista scelta: %s. Quando la macchina è finita ti dico se va bene per questa pista." % Tracks.track_name(Game.track_choice), "think")
+	elif Game.level != "ingegnere":
+		var tt := Mechanic.track_tips(BL.compute(build)["stats"], Game.track_choice)
+		if not tt.is_empty():
+			var bad: bool = tt[0]["level"] != "ok"
+			_buddy_event(Mechanic.short(tt[0]), "warn" if bad else "happy")
 
 
 func _go_race() -> void:
@@ -549,22 +709,23 @@ func _go_race() -> void:
 		Game.save_game()
 		get_tree().change_scene_to_file("res://scenes/track_select.tscn")
 		return
-	var s := "[b]La macchina non è pronta[/b]\n"
+	var s := "La macchina non è ancora pronta. "
 	if not r["missing"].is_empty():
-		s += "Mancano: " + ", ".join(r["missing"]) + "\n"
-	elif not r["circuit"]["errors"].is_empty():
-		s += "Il circuito non funziona: vai al Cablaggio e premi Verifica.\n" if Game.level != "ingegnere" else "Non parte. Prova a capire perché al banco e con il tester.\n"
-	if r["overweight"]:
-		s += "È troppo pesante: %d g su %d g.\n" % [int(r["info"]["weight"]), int(Catalog.WEIGHT_LIMIT)]
-	info_text.text = "[color=#d43c3c]%s[/color]" % s
+		s += "Mancano: " + ", ".join(r["missing"]) + "."
+	elif r["overweight"]:
+		s += "È troppo pesante: %d grammi su %d." % [int(r["info"]["weight"]), int(Catalog.WEIGHT_LIMIT)]
+	info_text.text = Game.it("[color=#d43c3c][b]%s[/b][/color]" % s)
+	sfx.play("bad")
+	_buddy_event(s, "warn")
 
 
 ## Da chiamare dopo ogni modifica della macchina.
 func _changed(save: bool) -> void:
-	verified = false
-	verify_result = {}
 	if save:
 		Game.save_game()
+	compare_res = {}
+	if selected_part != "" and BL.part(selected_part)["cat"] != "telaio":
+		compare_res = Mechanic.compare(build, _hypo_build(selected_part), BL.part(selected_part))
 	analysis.refresh()
 	_rebuild_car()
 	_fill_left()
@@ -572,16 +733,53 @@ func _changed(save: bool) -> void:
 	_show_info()
 
 
-# ---------------------------------------------------------------- guida e informazioni
+# ---------------------------------------------------------------- Mastro Volt e consigli
+
+## Messaggio importante nel fumetto (resta qualche secondo prima dei messaggi normali).
+func _buddy_event(text: String, mood: String) -> void:
+	buddy.say(Game.it(text), mood)
+	if mood == "happy":
+		buddy.hop()
+	event_hold = 5.0 + text.length() * 0.03
+
+
+## Messaggio "di base" del fumetto, secondo il livello e il passo del manuale.
+func _buddy_idle() -> void:
+	if event_hold > 0.0 or bench_on:
+		return
+	var w := Mechanic.worst(mech_tips)
+	match Game.level:
+		"ingegnere":
+			buddy.say("Io guardo e basta. Ne parliamo dopo la gara!", "ok")
+			return
+		"tecnico":
+			if w != "ok":
+				buddy.say(Game.it(Mechanic._hint(mech_tips[0])), "think")
+			else:
+				buddy.say("Tutto in ordine, capo. Quando vuoi, provala sul rullo!", "ok")
+			return
+	var cur := Guide.current_step(build, Game.bench_done, true, Game.skipped_steps)
+	if w == "bad":
+		buddy.say(Mechanic.short(mech_tips[0]), "bad")
+	elif cur < Guide.STEPS.size():
+		buddy.say(Guide.STEPS[cur]["say"], "point" if cur > 0 else "ok")
+	elif w == "warn":
+		buddy.say(Mechanic.short(mech_tips[0]), "warn")
+	else:
+		buddy.say("La macchina è pronta! Premi IN GARA in alto a destra.", "happy")
+
 
 func _update_guide() -> void:
 	_clear(guide_buttons)
 	var lv: Dictionary = Game.LEVELS[Game.level]
 	level_btn.text = "Livello: " + lv["name"]
+	track_btn.text = "Pista: " + Tracks.track_name(Game.track_choice)
+	undo_btn.disabled = undo_stack.is_empty()
 	var ri := BL.ready_info(build)
 	race_btn.disabled = false
 	race_btn.text = "IN GARA ►" if ri["ready"] else "IN GARA ✖"
-	var cur := Guide.current_step(build, Game.bench_done, verified, Game.skipped_steps)
+	bench_btn.visible = tab == "montaggio" or tab == "carrozzeria"
+	var cur := Guide.current_step(build, Game.bench_done, true, Game.skipped_steps)
 	var steps: Array = Guide.STEPS
 	if cur >= steps.size() and not Game.tutorial_done:
 		Game.tutorial_done = true
@@ -593,25 +791,24 @@ func _update_guide() -> void:
 				s = "[b]Manuale completato![/b]\nLa macchina è pronta. Premi IN GARA, oppure cambia livello in alto per costruire con meno aiuti."
 			else:
 				var st: Dictionary = steps[cur]
-				s = "[color=#2a6fb0]MANUALE · passo %d di %d[/color]\n[b]%s[/b]\n\n%s" % [cur + 1, steps.size(), st["title"], st["why"]]
+				s = "[color=#2a6fb0]MANUALE · passo %d di %d[/color]\n[b]%s[/b]\n%s" % [cur + 1, steps.size(), st["title"], st["why"]]
 				if st["tab"] != tab:
 					var gb := Button.new()
 					gb.text = "Vai a %s ►" % st["tab"].capitalize()
+					gb.custom_minimum_size.y = 46
 					gb.pressed.connect(_set_tab.bind(st["tab"]))
 					guide_buttons.add_child(gb)
 				if st.get("optional", false):
 					var kb := Button.new()
 					kb.text = "Salta"
 					kb.theme_type_variation = "CatButton"
+					kb.custom_minimum_size.y = 46
 					kb.pressed.connect(func():
 						Game.skipped_steps.append(st["id"])
 						Game.save_game()
+						event_hold = 0.0
 						_update_guide())
 					guide_buttons.add_child(kb)
-				if st["tab"] == "analisi" and tab == "analisi" and analysis_mode != "bench":
-					analysis_mode = "bench"
-					analysis.mode = "bench"
-					_fill_left()
 				if cur != last_step and tab == "montaggio" and st.has("cat") and st["cat"] != "carrozzeria" and cur_cat != st["cat"]:
 					cur_cat = st["cat"]
 					selected_part = ""
@@ -620,38 +817,59 @@ func _update_guide() -> void:
 			s = "[color=#2a6fb0]CONTROLLI[/color]\n"
 			for i in steps.size():
 				var st: Dictionary = steps[i]
-				var done := Guide.step_done(st, build, Game.bench_done, verified)
+				var done := Guide.step_done(st, build, Game.bench_done, true)
 				var opt: bool = st.get("optional", false)
 				s += "%s %s%s\n" % ["[color=#1f9d4a]✔[/color]" if done else ("[color=#a0aab5]○[/color]" if opt else "[color=#d43c3c]✖[/color]"), st["title"], " (facoltativo)" if opt else ""]
-			var mb := Button.new()
-			mb.text = "Manuale"
-			mb.theme_type_variation = "CatButton"
-			mb.pressed.connect(func():
-				var c := Guide.current_step(build, Game.bench_done, verified, Game.skipped_steps)
-				if c < steps.size():
-					info_text.text = "[b]%s[/b]\n%s" % [steps[c]["title"], steps[c]["why"]])
-			guide_buttons.add_child(mb)
 		"ingegnere":
-			s = "[color=#2a6fb0]INGEGNERE[/color]\nNessun aiuto. Costruisci e scopri al banco a rulli come va.\n\n"
+			s = "[color=#2a6fb0]INGEGNERE[/color]\nNessun aiuto. Costruisci e scopri sul rullo come va.\n"
 			s += "Pezzi montati: %d" % (build["mounts"].size())
 	last_step = cur
-	# consigli di Mastro Volt sull'equilibrio della macchina
-	mech_tips = Mechanic.tips(build)
-	var worst := "ok"
-	for tp in mech_tips:
-		if tp["level"] == "bad" or (tp["level"] == "warn" and worst == "ok"):
-			worst = tp["level"]
-	mech_face.mood = worst if Game.level != "ingegnere" else "ok"
-	mech_face.queue_redraw()
+	# consigli di Mastro Volt (anche per la pista scelta)
+	mech_tips = Mechanic.tips(build, Game.track_choice)
 	if not mech_tips.is_empty():
-		var head := "[b]Mastro Volt dice:[/b]\n" if Game.level != "ingegnere" else ""
-		var tips_s := head + Mechanic.bbcode(mech_tips, Game.level)
-		if worst == "bad" and Game.level != "ingegnere":
+		var tips_s := Mechanic.bbcode(mech_tips, Game.level)
+		if Mechanic.worst(mech_tips) == "bad" and Game.level != "ingegnere":
 			s = tips_s + ("\n" + s if s != "" else "")
 		else:
 			s += ("\n\n" if s != "" else "") + tips_s
-	guide_text.text = s
+	guide_text.text = Game.it(s)
+	_buddy_idle()
 	overlay.queue_redraw()
+
+
+func _on_tip_clicked(meta) -> void:
+	var s := str(meta)
+	if not s.begins_with("tip_"):
+		return
+	var i := int(s.substr(4))
+	if i < 0 or i >= mech_tips.size():
+		return
+	tip_mounts = mech_tips[i]["mounts"]
+	tip_level = mech_tips[i]["level"]
+	tip_t = 4.0
+	sfx.play("tap")
+	if tab != "montaggio":
+		_set_tab("montaggio")
+	_buddy_event("Guarda qui, dove lampeggia!", "point")
+
+
+## Toccando Mastro Volt si scorrono i suoi consigli.
+func _buddy_tapped() -> void:
+	sfx.play("blip")
+	if Game.level == "ingegnere":
+		_buddy_event("Ehi, niente suggerimenti! Sei tu l'ingegnere.", "happy")
+		return
+	if mech_tips.is_empty():
+		_buddy_event("Inizia scegliendo un telaio dal vassoio a sinistra!", "point")
+		return
+	tip_cycle = (tip_cycle + 1) % mech_tips.size()
+	var tp: Dictionary = mech_tips[tip_cycle]
+	var mood := "bad" if tp["level"] == "bad" else ("warn" if tp["level"] == "warn" else "happy")
+	_buddy_event(Mechanic.short(tp) if Game.level == "apprendista" else Mechanic._hint(tp), mood)
+	if not (tp["mounts"] as Array).is_empty() and tp["level"] != "ok":
+		tip_mounts = tp["mounts"]
+		tip_level = tp["level"]
+		tip_t = 4.0
 
 
 # ---------------------------------------------------------------- anteprima 3D del pezzo
@@ -659,7 +877,7 @@ func _update_guide() -> void:
 func _build_preview(parent: Control) -> void:
 	preview_box = SubViewportContainer.new()
 	preview_box.stretch = true
-	preview_box.custom_minimum_size = Vector2(0, 170)
+	preview_box.custom_minimum_size = Vector2(0, 130)
 	preview_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(preview_box)
 	var vp := SubViewport.new()
@@ -758,16 +976,19 @@ func _show_info() -> void:
 		var p := BL.part(selected_part)
 		s = _spec_bbcode(p)
 		if p["cat"] == "telaio" and not BL.chassis(build).is_empty() and build["mounts"]["chassis"] != selected_part:
-			s += "\n[color=#c26a00]Cambiare telaio smonta tutti i pezzi.[/color]"
+			s += "\n[color=#c26a00]Cambiando telaio si smontano tutti i pezzi.[/color]"
 			var b := Button.new()
 			b.text = "Cambia telaio"
+			b.custom_minimum_size.y = 48
 			b.pressed.connect(func():
+				_push_undo()
 				BL.do_mount(build, "chassis", selected_part)
 				selected_part = ""
+				sfx.play("click")
 				_changed(true))
 			info_buttons.add_child(b)
 		elif p["cat"] != "telaio":
-			s += "\n[color=#1f9d4a]Ora tocca un aggancio verde sulla macchina.[/color]"
+			s = _compare_bbcode() + s
 	elif selected_mount != "":
 		var p := BL.mounted(build, selected_mount)
 		var md := BL.mounts_def(build)
@@ -776,9 +997,11 @@ func _show_info() -> void:
 		if p.get("cat", "") == "carrozzeria":
 			var fr := float(BL.body_fit(build).get("area_ratio", 1.0))
 			if fr > 1.02:
-				s += "\n[color=#c26a00]La scocca si è alzata/allargata per coprire i pezzi sotto: sezione frontale +%d%%, quindi più resistenza all'aria. Pezzi più bassi o più stretti la fanno tornare snella.[/color]" % roundi((fr - 1.0) * 100.0)
+				s += "\n[color=#c26a00]La carrozzeria si è gonfiata per coprire i pezzi sotto: frena l'aria del %d%% in più. Pezzi più bassi la fanno tornare snella.[/color]" % roundi((fr - 1.0) * 100.0)
 		var b := Button.new()
 		b.text = "Smonta"
+		b.theme_type_variation = "DangerButton"
+		b.custom_minimum_size = Vector2(140, 48)
 		b.pressed.connect(_unmount.bind(selected_mount))
 		info_buttons.add_child(b)
 	else:
@@ -787,12 +1010,53 @@ func _show_info() -> void:
 			s = "[b]Banco vuoto[/b]\nScegli un telaio dal vassoio a sinistra."
 		else:
 			var info := BL.compute(build)
-			s = "[b]%s[/b]\nPeso: %d g / %d g\nTocca un pezzo montato per vederlo o smontarlo." % [ch["name"], int(info["weight"]), int(Catalog.WEIGHT_LIMIT)]
-	info_text.text = s
+			s = "[b]%s[/b]\nPeso: %d grammi (massimo %d)\n\nTocca un pezzo montato (pallino blu) per vederlo o smontarlo." % [ch["name"], int(info["weight"]), int(Catalog.WEIGHT_LIMIT)]
+	info_text.text = Game.it(s)
+
+
+## Cosa cambia montando il pezzo selezionato: frecce verdi e rosse.
+func _compare_bbcode() -> String:
+	if compare_res.is_empty():
+		return "[color=#1f9d4a][b]Tocca un cerchio verde sulla macchina per montarlo.[/b][/color]\n\n"
+	var s := "[color=#2a6fb0][b]SE LO MONTI:[/b][/color]\n"
+	var any := false
+	for d in compare_res["deltas"]:
+		var dd: int = d[2] - d[1]
+		if absi(dd) < 1:
+			continue
+		any = true
+		var col := "#1f9d4a" if dd > 0 else "#d43c3c"
+		s += "%s  %d → [color=%s][b]%d %s[/b][/color]\n" % [Game.STAT_NAMES[d[0]], d[1], col, d[2], "▲" if dd > 0 else "▼"]
+	var w: Array = compare_res["weight"]
+	var dw := roundi(w[1] - w[0])
+	if dw != 0:
+		s += "Peso  %+d grammi\n" % dw
+	if not any and compare_res["deltas"].is_empty():
+		s += "[color=#6b7a8c]Finisci la macchina per vedere come cambiano velocità, curve e batteria.[/color]\n"
+	elif not any:
+		s += "[color=#6b7a8c]Non cambia niente di importante.[/color]\n"
+	if Game.level != "ingegnere":
+		for nb in compare_res["new_bad"]:
+			if Game.level == "apprendista":
+				s += "[color=#d43c3c]⚠ %s[/color]\n" % nb["text"]
+			else:
+				s += "[color=#d43c3c]⚠ Qualcosa non va d'accordo…[/color]\n"
+				break
+		for fx in compare_res["fixed"]:
+			s += "[color=#1f9d4a]✔ Risolve: %s[/color]\n" % Mechanic._first_sentence(fx["text"])
+	return s + "[color=#1f9d4a]Tocca un cerchio verde sulla macchina per montarlo.[/color]\n\n"
 
 
 func _spec_bbcode(p: Dictionary) -> String:
-	var s := "[b]%s[/b]\n%s\n\n" % [p["name"], p["desc"]]
+	var s := "[b]%s[/b]\n%s\n" % [p["name"], p["desc"]]
+	var tg := PartInfo.tag(p)
+	if tg != "":
+		s += "[color=#2a6fb0]%s[/color]\n" % tg
+	s += PartInfo.bbcode_ratings(p)
+	s += "Peso: %d grammi\n" % int(p["weight"])
+	if not show_tech and Game.level != "ingegnere":
+		return s + "[url=tech][color=#6b7a8c][u]Dati tecnici ▸[/u][/color][/url]\n"
+	s += "[url=tech][color=#6b7a8c][u]Dati tecnici ▾[/u][/color][/url]\n"
 	var rows := []
 	match p["cat"]:
 		"telaio":
@@ -800,43 +1064,41 @@ func _spec_bbcode(p: Dictionary) -> String:
 				rows.append([k, p["specs"][k]])
 		"motore":
 			rows = [["Giri a vuoto", "%d giri/min a %.1f V" % [int(float(p["kv"]) * float(p["vnom"])), float(p["vnom"])]],
-				["Coppia di stallo", "%.2f mN·m a %.1f V" % [float(p["kt"]) * float(p["vnom"]), float(p["vnom"])]],
-				["Corrente di stallo", "%.1f A" % (float(p["ka"]) * float(p["vnom"]))],
-				["Tensione", "%.1f V (max %.1f V)" % [float(p["vnom"]), float(p["vmax"])]]]
+				["Forza (coppia)", "%.2f mN·m a %.1f V" % [float(p["kt"]) * float(p["vnom"]), float(p["vnom"])]],
+				["Corrente da fermo", "%.1f A" % (float(p["ka"]) * float(p["vnom"]))],
+				["Volt", "%.1f V (max %.1f V)" % [float(p["vnom"]), float(p["vmax"])]]]
 		"ingranaggi":
-			rows = [["Rapporto", "%s:1" % str(p["ratio"]).replace(".", ",")], ["Rendimento", "%d%%" % roundi(float(p["eff"]) * 100)]]
+			rows = [["Rapporto", "%s:1" % str(p["ratio"])], ["Rendimento", "%d%%" % roundi(float(p["eff"]) * 100)]]
 		"gomme":
 			rows = [["Diametro", "%d mm" % int(p["dia"])], ["Larghezza", "%d mm" % int(p["wid"])], ["Aderenza", "%.2f" % float(p["mu"])]]
 		"rullini":
-			rows = [["Diametro", "%d mm" % roundi(float(p["size"]) * 200)], ["Tenuta in curva", "+%d" % int(p["grip"])], ["Stabilità", "+%d" % int(p["stab"])]]
+			rows = [["Diametro", "%d mm" % roundi(float(p["size"]) * 200)], ["Curve", "+%d" % int(p["grip"])], ["Stabilità", "+%d" % int(p["stab"])]]
 		"batteria":
-			rows = [["Tensione", "%.1f V" % float(p["volt"])], ["Capacità utile", "%d mAh" % int(p["mah"])], ["Corrente massima", "%d A" % int(p["imax"])]]
+			rows = [["Volt", "%.1f V" % float(p["volt"])], ["Capacità", "%d mAh" % int(p["mah"])], ["Corrente massima", "%d A" % int(p["imax"])]]
 		"interruttore":
 			rows = [["Corrente massima", "%d A" % int(p["imax"])]]
 		"scheda":
-			rows = [["Tensione", "%.1f–%.1f V" % [float(p["vmin"]), float(p["vmax"])]], ["Corrente", "%.1f A" % float(p["imax"])], ["Uscita 5 V", "sì" if p["reg5"] else "no"], ["Freno", "sì" if p["brake"] else "no"]]
+			rows = [["Volt", "da %.1f a %.1f V" % [float(p["vmin"]), float(p["vmax"])]], ["Corrente", "%.1f A" % float(p["imax"])], ["Uscita 5 V", "sì" if p["reg5"] else "no"], ["Freno", "sì" if p["brake"] else "no"]]
 		"chip":
-			rows = [["Alimentazione", "%.1f–%.1f V" % [float(p["vmin"]), float(p["vmax"])]], ["Reattività", str(p["react"])]]
+			rows = [["Volt", "da %.1f a %.1f V" % [float(p["vmin"]), float(p["vmax"])]], ["Riflessi", str(p["react"])]]
 		"sensore":
-			rows = [["Alimentazione", "%.1f–%.1f V" % [float(p["vmin"]), float(p["vmax"])]]]
-			for k in p["bonus"]:
-				rows.append([Game.STAT_NAMES[k], "+%d" % int(p["bonus"][k])])
+			rows = [["Volt", "da %.1f a %.1f V" % [float(p["vmin"]), float(p["vmax"])]]]
 		"smorzatore":
 			rows = [["Stabilità", "+%d" % int(p["stab"])]]
 		"carrozzeria":
-			rows = [["Resistenza (Cx)", "%.2f" % float(p["cd"])], ["Carico", "%d" % int(p["df"])], ["Robustezza", "+%d" % int(p["rob"])]]
+			rows = [["Resistenza all'aria", "%.2f" % float(p["cd"])], ["Carico", "%d" % int(p["df"])], ["Robustezza", "+%d" % int(p["rob"])]]
 		"alettone":
-			rows = [["Carico", "+%d" % int(p["df"])], ["Resistenza", "%+.2f" % float(p["cd"])]]
-	rows.append(["Peso", "%d g" % int(p["weight"])])
+			rows = [["Carico", "+%d" % int(p["df"])], ["Resistenza all'aria", "%+.2f" % float(p["cd"])]]
 	for r in rows:
 		s += "[color=#6b7a8c]%s:[/color] %s\n" % [r[0], r[1]]
-	var terms: Array = p.get("terms", [])
-	if not terms.is_empty():
-		var names := []
-		for tt in terms:
-			names.append(tt["name"])
-		s += "[color=#6b7a8c]Morsetti:[/color] %s\n" % ", ".join(names)
 	return s
+
+
+func _on_info_meta(meta) -> void:
+	if str(meta) == "tech":
+		show_tech = not show_tech
+		sfx.play("tap")
+		_show_info()
 
 
 # ================================================================ mondo 3D
@@ -871,11 +1133,13 @@ func _build_world() -> void:
 	Bench.build(bench)
 	car_root = Node3D.new()
 	world.add_child(car_root)
+	bench_rollers = Node3D.new()
+	world.add_child(bench_rollers)
 	_update_camera()
 
 
 func _rebuild_car() -> void:
-	if car_root == null:
+	if car_root == null or bench_on:
 		return
 	var show_body := true
 	var alpha := 1.0
@@ -897,10 +1161,286 @@ func _update_camera() -> void:
 func _process(delta: float) -> void:
 	t += delta
 	tip_t = maxf(0.0, tip_t - delta)
+	bench_msg_t = maxf(0.0, bench_msg_t - delta)
+	if event_hold > 0.0:
+		event_hold -= delta
+		if event_hold <= 0.0 and not buddy.is_talking():
+			_buddy_idle()
+	if bench_on:
+		_bench_step(delta)
+	elif bench_show > 0.0:
+		bench_show -= delta
 	_update_preview(delta)
 	if view3d.visible:
 		_update_camera()
 		overlay.queue_redraw()
+
+
+# ================================================================ prova sul rullo
+
+func _start_bench() -> void:
+	var miss := BL.missing(build)
+	if not miss.is_empty():
+		sfx.play("bad")
+		_buddy_event("Prima finisci la macchina! Mancano: " + ", ".join(miss.slice(0, 3)) + ".", "warn")
+		return
+	if tab != "montaggio" and tab != "carrozzeria":
+		_set_tab("montaggio")
+	var info := BL.compute(build)
+	bench_vt = maxf(float(info["v_top"]) * 3.6, 1.0)
+	bench_a = maxf(float(info["accel"]) * 3.6, 0.5)
+	bench_fx = info["effects"]
+	var batt_end := clampf(float(info["stats"]["autonomy"]) / 100.0 * 0.85, 0.03, 0.9)
+	batt_end -= float(bench_fx.get("sag", 0.0)) * 0.08
+	bench_state = {"heat": 0.0, "cut": false, "motor_wear": 0.0, "esc_wear": 0.0, "glitch_t": 0.0,
+		"glitch_cd": 2.5, "overheat": 0, "glitch": 0, "vmax": 0.0, "batt": 1.0,
+		"batt_end": clampf(batt_end, 0.02, 0.9), "broken": "", "broken_t": 0.0}
+	bench_on = true
+	bench_time = 0.0
+	bench_v = 0.0
+	bench_show = 0.0
+	selected_part = ""
+	selected_mount = ""
+	bench_btn.text = "■ FERMA LA PROVA"
+	# la macchina sale sui rulli, con la carrozzeria piena
+	PM.build_car(car_root, build, Game.body_color, true, 1.0)
+	car_root.position.y = 0.06
+	_make_rollers()
+	sfx.start_motor()
+	sfx.play("click")
+	_buddy_event("Si parte! Guardiamo velocità, calore e batteria.", "point")
+	_fill_left()
+	_show_info()
+
+
+func _make_rollers() -> void:
+	for c in bench_rollers.get_children():
+		c.queue_free()
+	var md := BL.mounts_def(build)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color("6d7a88")
+	mat.metallic = 0.7
+	mat.roughness = 0.35
+	var base_mat := StandardMaterial3D.new()
+	base_mat.albedo_color = Color("2b3540")
+	for wm in ["wheel_fl", "wheel_rl"]:
+		if not md.has(wm):
+			continue
+		var z: float = md[wm]["pos"][2]
+		var r := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.06
+		cm.bottom_radius = 0.06
+		cm.height = 1.1
+		r.mesh = cm
+		r.material_override = mat
+		r.rotation.z = PI * 0.5
+		r.position = Vector3(0, 0.0, z)
+		r.name = "roll"
+		bench_rollers.add_child(r)
+		# righe sul rullo per vederlo girare
+		for k in 4:
+			var st := MeshInstance3D.new()
+			var bm := BoxMesh.new()
+			bm.size = Vector3(0.012, 1.11, 0.02)
+			st.mesh = bm
+			var sm := StandardMaterial3D.new()
+			sm.albedo_color = Color("ffd23f")
+			st.material_override = sm
+			st.position = Vector3(cos(k * PI * 0.5) * 0.06, 0, sin(k * PI * 0.5) * 0.06)
+			r.add_child(st)
+		var base := MeshInstance3D.new()
+		var bx := BoxMesh.new()
+		bx.size = Vector3(1.2, 0.05, 0.2)
+		base.mesh = bx
+		base.material_override = base_mat
+		base.position = Vector3(0, -0.06, z)
+		bench_rollers.add_child(base)
+	bench_smoke = CPUParticles3D.new()
+	bench_smoke.amount = 40
+	bench_smoke.lifetime = 1.6
+	bench_smoke.emitting = false
+	bench_smoke.direction = Vector3.UP
+	bench_smoke.spread = 25.0
+	bench_smoke.initial_velocity_min = 0.25
+	bench_smoke.initial_velocity_max = 0.5
+	bench_smoke.gravity = Vector3(0, 0.15, 0)
+	bench_smoke.scale_amount_min = 0.6
+	bench_smoke.scale_amount_max = 1.4
+	var sm2 := SphereMesh.new()
+	sm2.radius = 0.05
+	sm2.height = 0.1
+	var smat := StandardMaterial3D.new()
+	smat.albedo_color = Color(0.35, 0.35, 0.38, 0.6)
+	smat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	sm2.material = smat
+	bench_smoke.mesh = sm2
+	bench_smoke.position = BL.world_pos(build, "motor") + Vector3(0, 0.12, 0)
+	bench_rollers.add_child(bench_smoke)
+
+
+func _bench_step(dt: float) -> void:
+	bench_time += dt
+	var bs := bench_state
+	var load := clampf(bench_v / bench_vt, 0.0, 1.2)
+	var pf := 1.0
+	if bs["broken"] == "":
+		# scheda che scalda e va in protezione
+		var h: float = bench_fx.get("esc_heat", 0.0)
+		if h > 1.0:
+			if bs["cut"]:
+				bs["heat"] -= dt * 0.25
+				pf *= 0.55
+				if bs["heat"] < 0.55:
+					bs["cut"] = false
+			else:
+				bs["heat"] = clampf(bs["heat"] + dt * (load * (h - 1.0) * 0.7 - 0.04), 0.0, 1.0)
+				if bs["heat"] >= 1.0:
+					bs["cut"] = true
+					bs["overheat"] += 1
+					_bench_alert("SCHEDA ROVENTE! Va in protezione")
+		else:
+			bs["heat"] = lerpf(bs["heat"], load * h * 0.6, dt)
+		# troppi volt: il pezzo si consuma (sul rullo il tempo va più veloce)
+		var mb: float = bench_fx.get("motor_burn", 0.0)
+		if mb > 0.0:
+			bs["motor_wear"] += dt * mb * 0.24 * load
+			if bs["motor_wear"] >= 1.0:
+				_bench_break("motor_burned", "MOTORE BRUCIATO!")
+		var eb: float = bench_fx.get("esc_burn", 0.0)
+		if eb > 0.0:
+			bs["esc_wear"] += dt * eb * 0.4 * load
+			if bs["esc_wear"] >= 1.0:
+				_bench_break("esc_burned", "SCHEDA BRUCIATA!")
+		# chip alimentato male
+		var g: float = bench_fx.get("chip_glitch", 0.0)
+		if g > 0.0:
+			if bs["glitch_t"] > 0.0:
+				bs["glitch_t"] -= dt
+				pf = 0.0
+			else:
+				bs["glitch_cd"] -= dt
+				if bs["glitch_cd"] <= 0.0:
+					bs["glitch_cd"] = randf_range(2.5, 4.0) / g
+					bs["glitch_t"] = 0.45
+					bs["glitch"] += 1
+					_bench_alert("CHIP BLOCCATO!")
+		var target := bench_vt * pf
+		bench_v += (target - bench_v) * minf(1.0, dt * bench_a / bench_vt * 1.6)
+		bs["batt"] = lerpf(1.0, bs["batt_end"], clampf(bench_time / BENCH_LEN, 0.0, 1.0))
+	else:
+		bench_v = maxf(0.0, bench_v - dt * bench_vt * 0.8)
+		bs["broken_t"] += dt
+	bs["vmax"] = maxf(bs["vmax"], bench_v)
+	# ruote e rulli che girano
+	var spin := bench_v * dt * 1.6
+	for m in ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"]:
+		var w := car_root.get_node_or_null(m)
+		if w:
+			w.rotate_object_local(Vector3.RIGHT, -spin)
+	for r in bench_rollers.get_children():
+		if r.name.begins_with("roll"):
+			(r as Node3D).rotate_object_local(Vector3.UP, spin * 2.0)
+	car_root.position.y = 0.06 + sin(t * 40.0) * 0.002 * load
+	bench_smoke.emitting = bs["broken"] != "" or float(bs["motor_wear"]) > 0.6 or float(bs["esc_wear"]) > 0.6
+	if float(bs["esc_wear"]) > 0.6 or bs["broken"] == "esc_burned":
+		bench_smoke.position = BL.world_pos(build, BL.find_mount_of_type(build, "esc")) + Vector3(0, 0.1, 0)
+	yaw += dt * 0.25
+	sfx.motor_speed = clampf(bench_v / maxf(bench_vt, 1.0), 0.0, 1.0) * (0.5 + 0.5 * clampf(bench_vt / 30.0, 0.0, 1.0))
+	sfx.motor_rough = 0.6 if bs["cut"] else (1.0 if bs["broken"] != "" else float(bs["motor_wear"]) * 0.5)
+	if bench_time >= BENCH_LEN or float(bs["broken_t"]) > 2.5:
+		_end_bench(false)
+
+
+func _bench_alert(msg: String) -> void:
+	bench_msg = msg
+	bench_msg_t = 1.8
+	sfx.play("bad")
+	buddy.set_mood("warn")
+
+
+func _bench_break(key: String, msg: String) -> void:
+	bench_state["broken"] = key
+	bench_state[key] = true
+	bench_msg = msg
+	bench_msg_t = 3.0
+	sfx.play("burn")
+	buddy.set_mood("bad")
+
+
+func _end_bench(stopped: bool) -> void:
+	if not bench_on:
+		return
+	bench_on = false
+	sfx.stop_motor()
+	bench_smoke.emitting = false
+	for c in bench_rollers.get_children():
+		c.queue_free()
+	car_root.position.y = 0.0
+	bench_btn.text = "► PROVA SUL RULLO"
+	_rebuild_car()
+	if stopped and bench_time < BENCH_LEN * 0.5 and bench_state["broken"] == "":
+		_buddy_event("Prova fermata. Quando vuoi, la rifacciamo!", "ok")
+		return
+	bench_show = 8.0
+	if not Game.bench_done:
+		Game.bench_done = true
+		Game.save_game()
+	var cm := Mechanic.bench_comment(bench_state)
+	if Game.level == "ingegnere":
+		cm = ["Prova finita. Velocità massima: %d km orari. Il resto, scoprilo tu!" % roundi(float(bench_state["vmax"])), "ok"]
+	sfx.play("cheer" if cm[1] == "happy" else "bad")
+	_buddy_event(cm[0], cm[1])
+	event_hold = 9.0
+	_update_guide()
+	_fill_left()
+
+
+func _draw_bench_hud() -> void:
+	if not bench_on and bench_show <= 0.0:
+		return
+	var bs := bench_state
+	var font := ThemeDB.fallback_font
+	var w := 228.0
+	var r := Rect2(overlay.size.x - w - 8, 64, w, 236)
+	var a := 1.0 if bench_on else clampf(bench_show, 0.0, 1.0)
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.1, 0.14, 0.2, 0.88 * a)
+	sb.set_corner_radius_all(14)
+	overlay.draw_style_box(sb, r)
+	var x := r.position.x + 14
+	var y := r.position.y + 28
+	overlay.draw_string(font, Vector2(x, y), "PROVA SUL RULLO" if bench_on else "RISULTATO DELLA PROVA", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(0.6, 0.8, 1.0, a))
+	# tachimetro
+	var c := Vector2(r.position.x + w * 0.5, y + 70)
+	var top := maxf(bench_vt * 1.2, 10.0)
+	var shown_v := bench_v if bench_on else float(bs.get("vmax", 0.0))
+	overlay.draw_arc(c, 52, PI * 0.8, PI * 2.2, 32, Color(1, 1, 1, 0.15 * a), 10.0)
+	overlay.draw_arc(c, 52, PI * 0.8, PI * 0.8 + PI * 1.4 * clampf(shown_v / top, 0.0, 1.0), 32, Color(1.0, 0.55, 0.12, a), 10.0)
+	overlay.draw_string(font, c + Vector2(-60, 10), "%d" % roundi(shown_v), HORIZONTAL_ALIGNMENT_CENTER, 120, 34, Color(1, 1, 1, a))
+	overlay.draw_string(font, c + Vector2(-60, 32), "km/h" if bench_on else "km/h max", HORIZONTAL_ALIGNMENT_CENTER, 120, 13, Color(1, 1, 1, 0.7 * a))
+	y = c.y + 62
+	_hud_bar(Vector2(x, y), w - 28, "Batteria", float(bs.get("batt", 1.0)), Color("6ee07a"), a)
+	var heat: float = bs.get("heat", 0.0)
+	_hud_bar(Vector2(x, y + 34), w - 28, "Calore scheda", heat, Color("ffd23f") if heat < 0.7 else Color("ff5a3c"), a)
+	var wear := maxf(float(bs.get("motor_wear", 0.0)), float(bs.get("esc_wear", 0.0)))
+	if wear > 0.0:
+		_hud_bar(Vector2(x, y + 68), w - 28, "Usura pezzi", wear, Color("ff5a3c"), a)
+	if bench_msg_t > 0.0 and fmod(t, 0.5) < 0.35:
+		var mr := Rect2(overlay.size.x * 0.5 - 170, 310, 340, 46)
+		var mb := StyleBoxFlat.new()
+		mb.bg_color = Color("d43c3c")
+		mb.set_corner_radius_all(12)
+		overlay.draw_style_box(mb, mr)
+		overlay.draw_string(font, mr.position + Vector2(0, 31), bench_msg, HORIZONTAL_ALIGNMENT_CENTER, mr.size.x, 20, Color.WHITE)
+
+
+func _hud_bar(p: Vector2, w: float, label: String, v: float, col: Color, a: float) -> void:
+	var font := ThemeDB.fallback_font
+	overlay.draw_string(font, p, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1, 1, 1, 0.8 * a))
+	overlay.draw_rect(Rect2(p + Vector2(0, 6), Vector2(w, 10)), Color(1, 1, 1, 0.12 * a))
+	overlay.draw_rect(Rect2(p + Vector2(0, 6), Vector2(w * clampf(v, 0.0, 1.0), 10)), Color(col, a))
 
 
 # ---------------------------------------------------------------- agganci sulla vista 3D
@@ -917,6 +1457,8 @@ func _mount_screen(mount_id: String) -> Vector2:
 func _visible_markers() -> Array:
 	## [[aggancio, stato]] stato: "free" | "replace" | "mounted"
 	var out := []
+	if bench_on:
+		return out
 	var md := BL.mounts_def(build)
 	if selected_part != "":
 		var p := BL.part(selected_part)
@@ -933,7 +1475,10 @@ func _visible_markers() -> Array:
 
 
 func _draw_overlay() -> void:
-	if not view3d.visible or BL.chassis(build).is_empty():
+	if not view3d.visible:
+		return
+	_draw_bench_hud()
+	if BL.chassis(build).is_empty():
 		return
 	var font := ThemeDB.fallback_font
 	var md := BL.mounts_def(build)
@@ -945,19 +1490,19 @@ func _draw_overlay() -> void:
 			continue
 		match mk[1]:
 			"free":
-				overlay.draw_circle(p, 16 + pulse * 4, Color(0.1, 0.75, 0.3, 0.25))
-				overlay.draw_arc(p, 16 + pulse * 4, 0, TAU, 24, Color(0.1, 0.65, 0.28), 3.0)
-				_outlined(font, p + Vector2(-90, -24), md[m]["label"], 180, 14, Color("157a36"))
+				overlay.draw_circle(p, 18 + pulse * 5, Color(0.1, 0.75, 0.3, 0.28))
+				overlay.draw_arc(p, 18 + pulse * 5, 0, TAU, 24, Color(0.1, 0.65, 0.28), 3.5)
+				_outlined(font, p + Vector2(-90, -28), md[m]["label"], 180, 15, Color("157a36"))
 			"replace":
-				overlay.draw_arc(p, 15, 0, TAU, 24, WARN_COL, 3.0)
-				_outlined(font, p + Vector2(-90, -22), "Sostituisci", 180, 13, WARN_COL)
+				overlay.draw_arc(p, 16, 0, TAU, 24, WARN_COL, 3.5)
+				_outlined(font, p + Vector2(-90, -24), "Cambia", 180, 14, WARN_COL)
 			"mounted":
 				var sel := m == selected_mount
-				overlay.draw_circle(p, 7 if not sel else 12, Color(0.16, 0.36, 0.62, 0.75) if not sel else Color("ff8a1f"))
+				overlay.draw_circle(p, 8 if not sel else 13, Color(0.16, 0.36, 0.62, 0.75) if not sel else Color("ff8a1f"))
 				if sel:
-					_outlined(font, p + Vector2(-90, -18), md[m]["label"], 180, 14, Color("c25e00"))
-	# pezzi indicati dal meccanico ("Mostrami")
-	if tip_t > 0.0:
+					_outlined(font, p + Vector2(-90, -18), md[m]["label"], 180, 15, Color("c25e00"))
+	# pezzi indicati dal meccanico ("Mostrami dove")
+	if tip_t > 0.0 and not bench_on:
 		var col := BAD_COL if tip_level == "bad" else (WARN_COL if tip_level == "warn" else OK_COL)
 		for m in tip_mounts:
 			if m == "" or not (md.has(m) or m == "chassis"):
@@ -970,8 +1515,6 @@ func _draw_overlay() -> void:
 			overlay.draw_arc(q, r, 0, TAU, 32, col, 4.0)
 			var lab: String = md[m]["label"] if md.has(m) else "Telaio"
 			_outlined(font, q + Vector2(-90, -r - 8), lab, 180, 15, col)
-
-
 
 
 func _outlined(font: Font, pos: Vector2, s: String, w: float, fs: int, col: Color) -> void:
@@ -1004,8 +1547,11 @@ func _overlay_input(event: InputEvent) -> void:
 
 
 func _tap(pos: Vector2) -> void:
+	if buddy.char_rect().has_point(pos):
+		_buddy_tapped()
+		return
 	var best := ""
-	var bd := 30.0
+	var bd := 34.0
 	for mk in _visible_markers():
 		var d := pos.distance_to(_mount_screen(mk[0]))
 		if d < bd:
@@ -1019,54 +1565,6 @@ func _tap(pos: Vector2) -> void:
 	if selected_part != "":
 		_try_mount(best)
 	else:
+		sfx.play("tap")
 		selected_mount = best
 		_show_info()
-
-
-func _on_tip_clicked(meta) -> void:
-	var s := str(meta)
-	if not s.begins_with("tip_"):
-		return
-	var i := int(s.substr(4))
-	if i < 0 or i >= mech_tips.size():
-		return
-	tip_mounts = mech_tips[i]["mounts"]
-	tip_level = mech_tips[i]["level"]
-	tip_t = 4.0
-	if tab != "montaggio":
-		_set_tab("montaggio")
-
-
-## Faccia disegnata di Mastro Volt: baffi, berretto e occhiali da lavoro. Cambia espressione con i problemi.
-class MechFace extends Control:
-	var mood := "ok"
-
-	func _draw() -> void:
-		var c := size * 0.5
-		var r := minf(size.x, size.y) * 0.5
-		var bg := Color("dff3e6") if mood == "ok" else (Color("fff1d6") if mood == "warn" else Color("fde2e2"))
-		draw_circle(c, r, bg)
-		# viso
-		draw_circle(c + Vector2(0, r * 0.12), r * 0.62, Color("f1c9a0"))
-		# berretto
-		draw_rect(Rect2(c + Vector2(-r * 0.66, -r * 0.62), Vector2(r * 1.32, r * 0.36)), Color("1e5aa8"))
-		draw_rect(Rect2(c + Vector2(-r * 0.2, -r * 0.3), Vector2(r * 1.0, r * 0.1)), Color("174a8b"))
-		draw_circle(c + Vector2(0, -r * 0.5), r * 0.1, Color("ff8a1f"))
-		# occhi
-		var ey := c.y + r * 0.02
-		for sx in [-1.0, 1.0]:
-			var e := Vector2(c.x + sx * r * 0.25, ey)
-			if mood == "bad":
-				draw_line(e + Vector2(-r * 0.09, -r * 0.08), e + Vector2(r * 0.09, -r * 0.02 if sx < 0 else -r * 0.14), Color("3a2a1e"), 2.0)
-			draw_circle(e, r * 0.06, Color("2a1d14"))
-		# baffi
-		draw_line(c + Vector2(-r * 0.32, r * 0.3), c + Vector2(-r * 0.02, r * 0.24), Color("6b4a2e"), 4.0)
-		draw_line(c + Vector2(r * 0.32, r * 0.3), c + Vector2(r * 0.02, r * 0.24), Color("6b4a2e"), 4.0)
-		# bocca
-		var my := c.y + r * 0.44
-		if mood == "ok":
-			draw_arc(Vector2(c.x, my - r * 0.08), r * 0.18, 0.3, PI - 0.3, 12, Color("7a3b2a"), 2.0)
-		elif mood == "warn":
-			draw_line(Vector2(c.x - r * 0.14, my), Vector2(c.x + r * 0.14, my), Color("7a3b2a"), 2.0)
-		else:
-			draw_arc(Vector2(c.x, my + r * 0.1), r * 0.16, PI + 0.4, TAU - 0.4, 12, Color("7a3b2a"), 2.0)
