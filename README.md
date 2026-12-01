@@ -31,5 +31,7 @@ Apri `project.godot` con Godot 4.7 e premi F5.
 - `scripts/wiring_view.gd`, `scripts/analysis_view.gd`: cablaggio e strumenti di analisi
 - `scripts/mesh_kit.gd`, `scripts/part_models.gd`: modelli 3D generati dal codice
 - `scripts/body_shape.gd`: carrozzerie a guscio con parafanghi e passaruota
-- `scripts/track.gd`, `scripts/race_car.gd`, `scripts/race.gd`: gara
+- `scripts/track.gd`, `scripts/race_car.gd`, `scripts/race.gd`: gara (simulazione)
+- `scripts/race_view3d.gd`: pista 3D, ambiente all'aperto e telecamera da dietro
+- `scripts/bench_scene.gd`: banco da lavoro 3D dell'officina
 - `tools/test_build.gd`: test automatico di montaggio e circuito

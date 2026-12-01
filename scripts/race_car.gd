@@ -244,7 +244,7 @@ func sim(dt: float, now: float, cars: Array) -> void:
 			continue
 		if absf(c.lane - lane) < 0.7:
 			var gap: float = fposmod(c.progress() - progress() + track.n * 0.5, track.n) - track.n * 0.5
-			if gap > 0.0 and gap < 7.0 and v > c.v:
+			if gap > 0.0 and gap < 9.5 and v > c.v:
 				v = c.v * 0.97
 
 	_advance(v * dt)
@@ -273,7 +273,7 @@ func _in_slipstream(cars: Array) -> bool:
 			continue
 		if absf(c.lane - lane) < 0.5:
 			var gap: float = fposmod(c.progress() - progress(), track.n)
-			if gap > 7.0 and gap < 16.0:
+			if gap > 9.5 and gap < 18.0:
 				return true
 	return false
 

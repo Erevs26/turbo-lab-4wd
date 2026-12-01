@@ -7,19 +7,8 @@ const PM = preload("res://scripts/part_models.gd")
 const Guide = preload("res://scripts/guide.gd")
 const WiringView = preload("res://scripts/wiring_view.gd")
 const AnalysisView = preload("res://scripts/analysis_view.gd")
+const Bench = preload("res://scripts/bench_scene.gd")
 
-const GRID_SHADER := """
-shader_type spatial;
-uniform vec4 base_col : source_color = vec4(0.80, 0.84, 0.88, 1.0);
-uniform vec4 line_col : source_color = vec4(0.68, 0.74, 0.81, 1.0);
-void fragment() {
-	vec2 uv = UV * 225.0;
-	vec2 g = abs(fract(uv - 0.5) - 0.5) / fwidth(uv);
-	float l = 1.0 - min(min(g.x, g.y), 1.0);
-	ALBEDO = mix(base_col.rgb, line_col.rgb, l * 0.7);
-	ROUGHNESS = 0.9;
-}
-"""
 
 const INK := Color("1f2d3d")
 const MUTED := Color("6b7a8c")
@@ -937,9 +926,9 @@ func _build_world() -> void:
 	var env_node := WorldEnvironment.new()
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("e0e8f0")
+	env.background_color = Color("d9d3ca")
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.7, 0.75, 0.82)
+	env.ambient_light_color = Color(0.85, 0.82, 0.78)
 	env.ambient_light_energy = 0.75
 	env_node.environment = env
 	world.add_child(env_node)
@@ -955,16 +944,10 @@ func _build_world() -> void:
 	camera = Camera3D.new()
 	camera.fov = 36
 	world.add_child(camera)
-	var mat_mesh := MeshInstance3D.new()
-	var plane := PlaneMesh.new()
-	plane.size = Vector2(60, 60)
-	mat_mesh.mesh = plane
-	var sm := ShaderMaterial.new()
-	var sh := Shader.new()
-	sh.code = GRID_SHADER
-	sm.shader = sh
-	mat_mesh.material_override = sm
-	world.add_child(mat_mesh)
+	# banco da lavoro con tester, saldatore e componenti sparsi
+	var bench := Node3D.new()
+	world.add_child(bench)
+	Bench.build(bench)
 	car_root = Node3D.new()
 	world.add_child(car_root)
 	_update_camera()

@@ -1,0 +1,469 @@
+extends Node3D
+## Vista 3D della gara: pista a tre corsie con pareti, salto, salita, ponte del cambio corsia,
+## curve sopraelevate, prato con alberi e telecamera solo da dietro.
+## La simulazione resta quella della pista 2D (track.gd, race_car.gd): qui la si disegna in 3D.
+
+const Track = preload("res://scripts/track.gd")
+const PM = preload("res://scripts/part_models.gd")
+const MK = preload("res://scripts/mesh_kit.gd")
+
+const S := 0.03            # unità 3D per pixel della pista 2D (corsia 38 px = 114 mm)
+const WALL_H := 0.4
+const WALL_T := 0.045
+const UP_SLOPE := 0.22
+const BRIDGE_H := 0.9
+const RAMP_N := 6
+const RAMP_H := 0.35
+const BANK_DEG := 14.0
+
+var track: Track
+var hgt := PackedFloat32Array()
+var bank := PackedFloat32Array()
+var jump_runs: Array = []
+var car_nodes := {}
+var cam: Camera3D
+var cam_fwd := Vector3.FORWARD
+var _cam_init := false
+
+
+func setup(p_track: Track, cars: Array, builds: Array) -> void:
+	track = p_track
+	_profile()
+	_environment()
+	_track_mesh()
+	_scenery()
+	for k in cars.size():
+		var holder := Node3D.new()
+		add_child(holder)
+		var inner := Node3D.new()
+		holder.add_child(inner)
+		PM.build_car(inner, builds[k], cars[k].color, true, 1.0)
+		car_nodes[cars[k]] = holder
+	cam = Camera3D.new()
+	cam.fov = 62
+	cam.near = 0.05
+	cam.far = 400
+	add_child(cam)
+	cam.current = true
+
+
+# ---------------------------------------------------------------- profilo altimetrico e sopraelevazione
+
+func _profile() -> void:
+	var n := track.n
+	var step := track.length / n * S
+	hgt.resize(n)
+	bank.resize(n)
+	var h := 0.0
+	var raw := PackedFloat32Array()
+	raw.resize(n)
+	# salita e discesa: la discesa riporta a zero
+	var up_total := 0.0
+	var down_len := 0
+	for k in n:
+		if track.zones[k] == Track.Zone.UP:
+			up_total += UP_SLOPE * step
+		elif track.zones[k] == Track.Zone.DOWN:
+			down_len += 1
+	var down_slope := up_total / maxf(down_len * step, 0.001)
+	for k in n:
+		raw[k] = h
+		match track.zones[k]:
+			Track.Zone.UP:
+				h += UP_SLOPE * step
+			Track.Zone.DOWN:
+				h = maxf(0.0, h - down_slope * step)
+	# ponte del cambio corsia
+	for run in _runs(Track.Zone.CHANGER):
+		var a: int = run[0]
+		var b: int = run[1]
+		for k in range(a, b + 1):
+			var p := float(k - a) / maxf(b - a, 1)
+			raw[k] += BRIDGE_H * sin(PI * p)
+	# rampe del salto: sale prima, scende dopo
+	jump_runs = _runs(Track.Zone.JUMP)
+	for run in jump_runs:
+		for j in RAMP_N:
+			var f := float(j + 1) / RAMP_N
+			raw[(run[0] - RAMP_N + j + n) % n] += RAMP_H * f
+			raw[(run[1] + 1 + j) % n] += RAMP_H * 0.75 * (1.0 - float(j) / RAMP_N)
+	# smussa (tranne le rampe, che restano nette)
+	for k in n:
+		var acc := 0.0
+		for d in range(-3, 4):
+			acc += raw[(k + d + n) % n]
+		hgt[k] = acc / 7.0
+	for run in jump_runs:
+		for j in RAMP_N:
+			var a: int = (run[0] - RAMP_N + j + n) % n
+			var b: int = (run[1] + 1 + j) % n
+			hgt[a] = raw[a]
+			hgt[b] = raw[b]
+	# curve sopraelevate: il lato interno più basso
+	var rawb := PackedFloat32Array()
+	rawb.resize(n)
+	for k in n:
+		var r := track.radius_at(1.0, k)
+		var amt := clampf(240.0 / maxf(r, 1.0), 0.0, 1.0)
+		if track.zones[k] != Track.Zone.NONE:
+			amt = 0.0
+		rawb[k] = track.curv_sign[k] * deg_to_rad(BANK_DEG) * amt
+	for k in n:
+		var acc := 0.0
+		for d in range(-8, 9):
+			acc += rawb[(k + d + n) % n]
+		bank[k] = acc / 17.0
+
+
+func _runs(zone: int) -> Array:
+	var out := []
+	var n := track.n
+	var k := 0
+	while k < n:
+		if track.zones[k] == zone:
+			var s := k
+			while k < n and track.zones[k] == zone:
+				k += 1
+			out.append([s, k - 1])
+		else:
+			k += 1
+	return out
+
+
+func _lerp_arr(arr: PackedFloat32Array, idx: float) -> float:
+	var n := track.n
+	var i := floori(idx)
+	var t := idx - i
+	return lerpf(arr[posmod(i, n)], arr[posmod(i + 1, n)], t)
+
+
+## Punto della superficie: idx lungo la pista, o = spostamento laterale in pixel.
+func surface(idx: float, o: float) -> Vector3:
+	var n := track.n
+	var i := posmod(floori(idx), n)
+	var j := (i + 1) % n
+	var t := idx - floorf(idx)
+	var c := track.center[i].lerp(track.center[j], t)
+	var nr := track.normals[i].lerp(track.normals[j], t).normalized()
+	var p := c + nr * o
+	var b := _lerp_arr(bank, idx)
+	return Vector3(p.x * S, _lerp_arr(hgt, idx) + _lift(b) - o * S * sin(b), p.y * S)
+
+
+func _pt(k: int, o: float, dy := 0.0) -> Vector3:
+	var n := track.n
+	var kk := posmod(k, n)
+	var p := track.center[kk] + track.normals[kk] * o
+	return Vector3(p.x * S, hgt[kk] + _lift(bank[kk]) - o * S * sin(bank[kk]) + dy, p.y * S)
+
+
+# ---------------------------------------------------------------- pista
+
+func _track_mesh() -> void:
+	var n := track.n
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_smooth_group(-1)
+	var W: float = Track.LANE_W
+	var edge := W * 1.5 + 3.0
+	var lane_cols := [Color("3d4a5a"), Color("36424f"), Color("3d4a5a")]
+	var in_jump := PackedByteArray()
+	in_jump.resize(n)
+	for k in n:
+		in_jump[k] = 1 if track.zones[k] == Track.Zone.JUMP else 0
+	for k in n:
+		var k1 := k + 1
+		if in_jump[k] == 1 or in_jump[k1 % n] == 1:
+			continue
+		var zone := track.zones[k]
+		# fondo delle corsie
+		for L in 3:
+			var o0: float = Track.LANE_OFFSETS[L] - W * 0.5
+			var o1: float = Track.LANE_OFFSETS[L] + W * 0.5
+			if L == 0:
+				o0 = -edge
+			if L == 2:
+				o1 = edge
+			var col: Color = lane_cols[L]
+			if zone == Track.Zone.CHANGER:
+				col = Color("5e6a78") if (k / 4) % 2 == 0 else Color("ff8a1f").lerp(Color("5e6a78"), 0.55)
+			if _is_ramp(k):
+				col = Color("ffd23f") if (k % 2) == 0 else Color("222222")
+			if k < 4:
+				col = Color.WHITE if ((k / 2) + L) % 2 == 0 else Color("111111")
+			_quad(st, _pt(k, o0), _pt(k, o1), _pt(k1, o1), _pt(k1, o0), col)
+		# spessore del fondo
+		for o in [-edge, edge]:
+			_quad(st, _pt(k, o), _pt(k1, o), _pt(k1, o, -0.06), _pt(k, o, -0.06), Color("3c4652"))
+		_quad(st, _pt(k, -edge, -0.06), _pt(k, edge, -0.06), _pt(k1, edge, -0.06), _pt(k1, -edge, -0.06), Color("2c333b"))
+		# pareti: esterne sempre, interne tranne sul cambio corsia
+		var walls := [-edge, edge]
+		if zone != Track.Zone.CHANGER:
+			walls += [-W * 0.5, W * 0.5]
+		for o in walls:
+			_wall(st, k, o)
+	var m := StandardMaterial3D.new()
+	m.vertex_color_use_as_albedo = true
+	m.vertex_color_is_srgb = true
+	m.roughness = 0.75
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	st.generate_normals()
+	MK.mesh(self, st.commit(), Vector3.ZERO, m)
+	# piloni sotto le parti rialzate
+	for k in range(0, n, 10):
+		if hgt[k] < 0.18 or in_jump[k] == 1:
+			continue
+		for o in [-edge * 0.8, edge * 0.8]:
+			var top := _pt(k, o, -0.06)
+			MK.box(self, Vector3(0.12, maxf(top.y + 0.05, 0.05), 0.12), Vector3(top.x, (top.y - 0.05) * 0.5, top.z), Color("8a96a3"), 0.3)
+	# bordo della buca del salto
+	for run in jump_runs:
+		var a := _pt(run[0], 0.0)
+		var b := _pt(run[1] + 1, 0.0)
+		var mid := (a + b) * 0.5
+		var pit := MeshInstance3D.new()
+		var pm := PlaneMesh.new()
+		pm.size = Vector2(edge * 2.0 * S + 0.6, a.distance_to(b) + 0.2)
+		pit.mesh = pm
+		pit.material_override = MK.mat(Color("2f5e2f"), 0.0, 0.95)
+		pit.position = Vector3(mid.x, -0.035, mid.z)
+		pit.look_at_from_position(pit.position, Vector3(b.x, -0.035, b.z), Vector3.UP)
+		add_child(pit)
+
+
+func _is_ramp(k: int) -> bool:
+	var n := track.n
+	for run in jump_runs:
+		var d0 := posmod(run[0] - k, n)
+		var d1 := posmod(k - run[1] - 1, n)
+		if (d0 > 0 and d0 <= RAMP_N) or (d1 >= 0 and d1 < RAMP_N):
+			return true
+	return false
+
+
+func _wall(st: SurfaceTool, k: int, o: float) -> void:
+	var t := WALL_T / S * 0.5
+	var k1 := k + 1
+	var col := Color("f4f1ea")
+	var a0 := _pt(k, o - t)
+	var a1 := _pt(k, o + t)
+	var b0 := _pt(k1, o - t)
+	var b1 := _pt(k1, o + t)
+	var up := Vector3(0, WALL_H, 0)
+	_quad(st, a0, b0, b0 + up, a0 + up, col)
+	_quad(st, a1, b1, b1 + up, a1 + up, col.darkened(0.06))
+	_quad(st, a0 + up, b0 + up, b1 + up, a1 + up, col.lightened(0.05))
+
+
+func _quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, col: Color) -> void:
+	for v in [a, b, c, a, c, d]:
+		st.set_color(col)
+		st.add_vertex(v)
+
+
+# ---------------------------------------------------------------- ambiente all'aperto
+
+func _environment() -> void:
+	var env_node := WorldEnvironment.new()
+	var env := Environment.new()
+	var sky := Sky.new()
+	var sm := ProceduralSkyMaterial.new()
+	sm.sky_top_color = Color("4a8fe0")
+	sm.sky_horizon_color = Color("cfe4f7")
+	sm.ground_horizon_color = Color("b9d7a9")
+	sm.ground_bottom_color = Color("4f7d3a")
+	sky.sky_material = sm
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_energy = 0.55
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure = 0.95
+	env.fog_enabled = true
+	env.fog_light_color = Color("cfe4f7")
+	env.fog_density = 0.0015
+	env_node.environment = env
+	add_child(env_node)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-50, -30, 0)
+	sun.light_energy = 1.0
+	sun.shadow_enabled = true
+	sun.directional_shadow_max_distance = 22.0
+	add_child(sun)
+
+
+func _scenery() -> void:
+	var mn := Vector2(1e9, 1e9)
+	var mx := Vector2(-1e9, -1e9)
+	for p in track.center:
+		mn = mn.min(p)
+		mx = mx.max(p)
+	var c := (mn + mx) * 0.5 * S
+	var size := (mx - mn) * S + Vector2(60, 60)
+	# prato a strisce
+	var grass := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = size
+	grass.mesh = pm
+	var sm := ShaderMaterial.new()
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+varying vec3 wp;
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+void fragment() {
+	float s = step(0.5, fract(wp.x / 4.0));
+	ALBEDO = mix(vec3(0.19, 0.40, 0.15), vec3(0.22, 0.45, 0.17), s);
+	ROUGHNESS = 0.95;
+}
+"""
+	sm.shader = sh
+	grass.material_override = sm
+	grass.position = Vector3(c.x, -0.04, c.y)
+	add_child(grass)
+	# alberi e gazebo intorno, lontano dalla pista
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 77
+	var spots: Array[Vector3] = []
+	var tries := 0
+	while spots.size() < 70 and tries < 2000:
+		tries += 1
+		var p := Vector2(rng.randf_range(c.x - size.x * 0.45, c.x + size.x * 0.45), rng.randf_range(c.y - size.y * 0.45, c.y + size.y * 0.45))
+		var ok := true
+		for k in range(0, track.n, 6):
+			if (track.center[k] * S).distance_to(p) < 4.0:
+				ok = false
+				break
+		if ok:
+			spots.append(Vector3(p.x, 0, p.y))
+	var trunk := CylinderMesh.new()
+	trunk.top_radius = 0.18
+	trunk.bottom_radius = 0.25
+	trunk.height = 2.0
+	var crown := SphereMesh.new()
+	crown.radius = 1.4
+	crown.height = 2.4
+	var mt := _multi(trunk, Color("6d4c33"), spots.size())
+	var mc := _multi(crown, Color("3f7f34"), spots.size())
+	for i in spots.size():
+		var s := rng.randf_range(0.8, 1.5)
+		var b := Basis().scaled(Vector3.ONE * s)
+		mt.multimesh.set_instance_transform(i, Transform3D(b, spots[i] + Vector3(0, 1.0 * s, 0)))
+		mc.multimesh.set_instance_transform(i, Transform3D(b.rotated(Vector3.UP, rng.randf() * TAU), spots[i] + Vector3(0, 2.6 * s, 0)))
+		mc.multimesh.set_instance_color(i, Color("3f7f34").lerp(Color("5c9a3c"), rng.randf()))
+	# gazebo colorati vicino al traguardo
+	var start := _pt(0, 0.0)
+	var side := Vector3(track.normals[0].x, 0, track.normals[0].y)
+	var fwd := Vector3(-side.z, 0, side.x)
+	var cols := [Color("e53935"), Color("1e88e5"), Color("fdd835")]
+	for i in 3:
+		var pos := start + side * -6.0 + fwd * (i * 4.0 - 4.0)
+		pos.y = 0
+		_tent(pos, cols[i])
+
+
+func _multi(mesh: Mesh, col: Color, count: int) -> MultiMeshInstance3D:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = mesh
+	mm.instance_count = count
+	var mi := MultiMeshInstance3D.new()
+	mi.multimesh = mm
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col
+	m.vertex_color_use_as_albedo = true
+	m.roughness = 0.9
+	mi.material_override = m
+	for i in count:
+		mm.set_instance_color(i, Color.WHITE)
+	add_child(mi)
+	return mi
+
+
+func _tent(pos: Vector3, col: Color) -> void:
+	for x in [-1.2, 1.2]:
+		for z in [-1.2, 1.2]:
+			MK.cyl(self, 0.05, 2.0, pos + Vector3(x, 1.0, z), Color("dddddd"), Vector3.ZERO, 0.5, 8)
+	var roof := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.0
+	cm.bottom_radius = 1.9
+	cm.height = 0.8
+	cm.radial_segments = 4
+	roof.mesh = cm
+	roof.material_override = MK.mat(col, 0.0, 0.7)
+	roof.position = pos + Vector3(0, 2.4, 0)
+	roof.rotation_degrees.y = 45
+	add_child(roof)
+	MK.box(self, Vector3(2.0, 0.6, 0.6), pos + Vector3(0, 0.3, 0.6), Color("eeeeee"))
+
+
+# ---------------------------------------------------------------- macchine e telecamera
+
+func _car_height(c, base: float) -> float:
+	if c.airborne:
+		for run in jump_runs:
+			var a: int = run[0]
+			var b: int = run[1] + 1
+			var len := float(posmod(b - a, track.n))
+			var p: float = float(posmod(floori(c.idx) - a, track.n)) + (c.idx - floorf(c.idx))
+			if p >= 0.0 and p <= len:
+				var f: float = p / len
+				var h0 := hgt[posmod(a - 1, track.n)]
+				var h1 := hgt[b % track.n]
+				return lerpf(h0, h1, f) + 4.0 * 0.55 * f * (1.0 - f)
+	return base
+
+
+func update_view(cars: Array, player, delta: float) -> void:
+	for c in cars:
+		var holder: Node3D = car_nodes[c]
+		var o: float = track.lane_offset(c.lane)
+		var p3 := surface(c.idx, o)
+		var ang: float = track.angle_at(c.idx)
+		var fwd := Vector3(cos(ang), 0, sin(ang))
+		var pitch := 0.0
+		var roll := _lerp_arr(bank, c.idx)
+		if c.state == 1:  # fuori pista: vola via e gira
+			var t: float = 1.0 - clampf(c.out_timer / c.out_penalty, 0.0, 1.0)
+			p3 = Vector3(c.position.x * S, p3.y + sin(minf(t * 2.5, 1.0) * PI) * 1.4, c.position.y * S)
+			ang = c.rotation
+			fwd = Vector3(cos(ang), 0, sin(ang))
+			roll = t * 9.0
+			holder.visible = t < 0.7 or fmod(t * 20.0, 2.0) < 1.0
+		else:
+			holder.visible = true
+			p3.y = _car_height(c, p3.y)
+			var ahead := _lerp_arr(hgt, c.idx + 2.0)
+			var behind := _lerp_arr(hgt, c.idx - 2.0)
+			pitch = atan2(ahead - behind, 4.0 * track.length / track.n * S)
+			if c.airborne:
+				pitch *= 0.4
+		var b := Basis.looking_at(fwd, Vector3.UP)
+		b = b * Basis(Vector3.RIGHT, pitch) * Basis(Vector3.FORWARD, -roll)
+		holder.transform = Transform3D(b, p3)
+	# telecamera da dietro, morbida
+	var o: float = track.lane_offset(player.lane)
+	var anchor := surface(player.idx, o)
+	if player.state != 1:
+		anchor.y = _car_height(player, anchor.y)
+	var ang: float = track.angle_at(player.idx + 3.0)
+	var f := Vector3(cos(ang), 0, sin(ang))
+	var k := 1.0 - exp(-5.0 * delta)
+	if not _cam_init:
+		cam_fwd = f
+	cam_fwd = cam_fwd.lerp(f, k).normalized()
+	var target := anchor - cam_fwd * 3.8 + Vector3(0, 1.7, 0)
+	if not _cam_init:
+		cam.position = target
+		_cam_init = true
+	cam.position = cam.position.lerp(target, 1.0 - exp(-8.0 * delta))
+	cam.look_at(anchor + cam_fwd * 2.2 + Vector3(0, 0.25, 0), Vector3.UP)
+	var boost: float = clampf(player.v / maxf(player.vmax, 1.0), 0.0, 1.5)
+	cam.fov = lerpf(cam.fov, 58.0 + boost * 10.0, k)
+
+
+## Nelle curve sopraelevate la pista si alza quanto basta perché il lato interno resti sopra il prato.
+func _lift(b: float) -> float:
+	return (Track.LANE_W * 1.5 + 3.0) * S * absf(sin(b))

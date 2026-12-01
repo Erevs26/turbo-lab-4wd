@@ -5,6 +5,7 @@ const Track = preload("res://scripts/track.gd")
 const RaceCar = preload("res://scripts/race_car.gd")
 const BL = preload("res://scripts/build_logic.gd")
 const Catalog = preload("res://scripts/catalog.gd")
+const View3D = preload("res://scripts/race_view3d.gd")
 
 const LAPS := 3
 const REWARDS := [300, 200, 120, 60]
@@ -12,7 +13,8 @@ const REWARDS := [300, 200, 120, 60]
 var track: Track
 var cars: Array = []
 var player: RaceCar
-var cam: Camera2D
+var view: View3D
+var builds: Array = []
 var t := 0.0
 var phase := 0   # 0 conto alla rovescia, 1 gara, 2 finita
 var countdown := 3.5
@@ -44,12 +46,13 @@ func _ready() -> void:
 	track.build()
 	add_child(track)
 	_spawn_cars()
-	cam = Camera2D.new()
-	cam.zoom = Vector2(0.95, 0.95)
-	cam.position_smoothing_enabled = true
-	cam.position_smoothing_speed = 6.0
-	add_child(cam)
-	cam.position = player.position
+	# La simulazione usa la pista 2D; si vede la versione 3D
+	track.visible = false
+	for c in cars:
+		c.visible = false
+	view = View3D.new()
+	add_child(view)
+	view.setup(track, cars, builds)
 	_build_hud()
 	get_viewport().size_changed.connect(_layout_hud)
 	_layout_hud()
@@ -88,6 +91,7 @@ func _spawn_cars() -> void:
 			c.personality = e["personality"]
 			c.use_brain = true
 		c.setup(track, BL.race_visual(b), info)
+		builds.append(b)
 		var g: Array = grid[k]
 		c.lane = float(g[0])
 		c.lane_target = g[0]
@@ -165,8 +169,7 @@ func _ranking() -> Array:
 func _update_view(_delta: float) -> void:
 	for c in cars:
 		c.update_visual()
-	var fwd := Vector2.from_angle(track.angle_at(player.idx))
-	cam.position = player.position + fwd * 140.0
+	view.update_view(cars, player, _delta)
 	# HUD
 	var rank := _ranking()
 	pos_label.text = "%d° / %d" % [rank.find(player) + 1, cars.size()]
