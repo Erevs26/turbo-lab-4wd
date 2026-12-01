@@ -27,22 +27,22 @@ func _ready() -> void:
 	spacer.custom_minimum_size.y = 24
 	box.add_child(spacer)
 
-	_add_button(box, "OFFICINA", func(): get_tree().change_scene_to_file("res://scenes/workshop.tscn"))
+	_add_button(box, "GARAGE", func(): get_tree().change_scene_to_file("res://scenes/garage.tscn"))
 	var ready := Game.car_ready()
 	_add_button(box, "GARA", func():
-		get_tree().change_scene_to_file("res://scenes/race.tscn" if ready else "res://scenes/workshop.tscn"))
+		get_tree().change_scene_to_file("res://scenes/track_select.tscn" if ready else "res://scenes/garage.tscn"))
 	if OS.get_name() != "Android" and OS.get_name() != "iOS":
 		_add_button(box, "ESCI", func(): get_tree().quit())
 
 	var status := Label.new()
-	status.text = "Macchina pronta per la gara" if ready else "Macchina da costruire: vai in Officina"
+	status.text = ("Macchina %d pronta per la gara" % (Game.active_slot + 1)) if ready else ("Macchina %d da completare: vai nel Garage" % (Game.active_slot + 1))
 	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	status.add_theme_color_override("font_color", Color("6ee07a") if ready else Color("ffd23f"))
 	status.add_theme_font_size_override("font_size", 20)
 	box.add_child(status)
 
 	var version := Label.new()
-	version.text = "Prototipo 0.6"
+	version.text = "Prototipo 0.7"
 	version.add_theme_font_size_override("font_size", 14)
 	version.add_theme_color_override("font_color", Color(1, 1, 1, 0.4))
 	version.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)

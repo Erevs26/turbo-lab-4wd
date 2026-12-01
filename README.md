@@ -34,4 +34,9 @@ Apri `project.godot` con Godot 4.7 e premi F5.
 - `scripts/track.gd`, `scripts/race_car.gd`, `scripts/race.gd`: gara (simulazione)
 - `scripts/race_view3d.gd`: pista 3D, ambiente all'aperto e telecamera da dietro
 - `scripts/bench_scene.gd`: banco da lavoro 3D dell'officina
+- `scripts/tracks.gd`: le 5 piste (tracciati e ambientazioni)
+- `scripts/garage.gd`: garage con 3 macchine, scelta di quella in gara e "ricomincia da capo"
+- `scripts/track_select.gd`: scelta della pista o pista a sorpresa
+- `scripts/music.gd` e `audio/race_music.wav`: musica della gara (generata da `tools/make_music.gd`)
+- `tools/check_tracks.gd`: controlla che ogni pista si chiuda e non si incroci
 - `tools/test_build.gd`: test automatico di montaggio e circuito

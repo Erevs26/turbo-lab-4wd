@@ -110,8 +110,10 @@ func _build_ui() -> void:
 	top.add_theme_constant_override("separation", 6)
 	root.add_child(top)
 	var back := Button.new()
-	back.text = "◄ Menu"
-	back.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
+	back.text = "◄ Garage"
+	back.pressed.connect(func():
+		Game.save_game()
+		get_tree().change_scene_to_file("res://scenes/garage.tscn"))
 	top.add_child(back)
 	var sp0 := Control.new()
 	sp0.custom_minimum_size.x = 10
@@ -635,7 +637,8 @@ func _cycle_level() -> void:
 func _go_race() -> void:
 	var r := BL.ready_info(build)
 	if r["ready"]:
-		get_tree().change_scene_to_file("res://scenes/race.tscn")
+		Game.save_game()
+		get_tree().change_scene_to_file("res://scenes/track_select.tscn")
 		return
 	var s := "[b]La macchina non è pronta[/b]\n"
 	if not r["missing"].is_empty():

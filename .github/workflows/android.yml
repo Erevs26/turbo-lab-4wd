@@ -79,7 +79,7 @@ jobs:
 
       - name: Test automatico, gara completa con pilota automatico
         run: |
-          timeout 300 "$GODOT" --headless res://scenes/race.tscn --fixed-fps 60 -- --autoplay 2>&1 | tee test-output.txt
+          timeout 300 "$GODOT" --headless res://scenes/race.tscn --fixed-fps 60 -- --autoplay --track=notte 2>&1 | tee test-output.txt
           if grep -qE "SCRIPT ERROR|Parse Error" test-output.txt; then exit 1; fi
           test "$(grep -cE '^[0-9]\. ' test-output.txt)" -eq 4
 

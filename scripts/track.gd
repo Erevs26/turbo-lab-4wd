@@ -38,23 +38,47 @@ var length := 0.0
 var lane_colors: Array[Color] = [Color("44566c"), Color("3d4e63"), Color("44566c")]
 
 
-func build() -> void:
+var segments: Array = SEGMENTS
+var track_name := "Prato Verde"
+var closure_info := ""
+
+
+## Costruisce la pista; def è una voce di tracks.gd (vuoto = pista classica).
+func build(def: Dictionary = {}) -> void:
+	if def.has("segments"):
+		segments = def["segments"].duplicate(true)
+		track_name = def.get("name", "")
+	_close_loop()
+	var tr := _trace(segments)
+	var raw: PackedVector2Array = tr["raw"]
+	var zone_iv: Array = tr["zones"]
+	raw.remove_at(raw.size() - 1)  # l'ultimo punto coincide con il primo
+	_resample(raw)
+	_finish(zone_iv)
+
+
+## Percorre i tratti e restituisce i punti, le zone, il punto d'arrivo e le direzioni dei tratti "A".
+func _trace(segs: Array) -> Dictionary:
 	var raw := PackedVector2Array()
 	var zone_iv: Array = []
+	var adj: Array = []
 	var pos := Vector2.ZERO
 	var h := 0.0
 	var s := 0.0
 	raw.append(pos)
-	for seg in SEGMENTS:
-		if seg[0] == "S":
+	for si in segs.size():
+		var seg: Array = segs[si]
+		if seg[0] == "S" or seg[0] == "A":
 			var ls: float = seg[1]
 			if seg.size() > 2:
 				for z in seg[2]:
 					var z0: float = z[1]
 					var zl: float = z[2]
 					zone_iv.append([z[0], s + z0, s + z0 + zl])
-			var steps := ceili(ls / 20.0)
+			var steps := maxi(ceili(ls / 20.0), 1)
 			var dir := Vector2.from_angle(h)
+			if seg[0] == "A":
+				adj.append([si, dir])
 			for i in steps:
 				pos += dir * (ls / steps)
 				raw.append(pos)
@@ -70,8 +94,43 @@ func build() -> void:
 				h += sgn * da
 				raw.append(pos)
 			s += r * deg_to_rad(deg)
-	raw.remove_at(raw.size() - 1)  # l'ultimo punto coincide con il primo
-	_resample(raw)
+	return {"raw": raw, "zones": zone_iv, "end": pos, "adj": adj}
+
+
+## Allunga o accorcia due tratti "A" non paralleli perché il giro si chiuda esattamente.
+func _close_loop() -> void:
+	var tr := _trace(segments)
+	var err: Vector2 = tr["end"]
+	var adj: Array = tr["adj"]
+	if err.length() < 0.01 or adj.size() < 2:
+		closure_info = "chiusura %.1f px" % err.length()
+		return
+	var best := [-1, -1]
+	var best_c := 0.0
+	for a in adj.size():
+		for b in range(a + 1, adj.size()):
+			var c := absf((adj[a][1] as Vector2).cross(adj[b][1]))
+			if c > best_c:
+				best_c = c
+				best = [a, b]
+	if best_c < 0.2:
+		return
+	var d1: Vector2 = adj[best[0]][1]
+	var d2: Vector2 = adj[best[1]][1]
+	# x*d1 + y*d2 = -err
+	var det := d1.cross(d2)
+	var x := (-err).cross(d2) / det
+	var y := d1.cross(-err) / det
+	var s1: int = adj[best[0]][0]
+	var s2: int = adj[best[1]][0]
+	segments[s1][1] = float(segments[s1][1]) + x
+	segments[s2][1] = float(segments[s2][1]) + y
+	closure_info = "tratto %d %+.0f px, tratto %d %+.0f px" % [s1, x, s2, y]
+	if segments[s1][1] < 40.0 or segments[s2][1] < 40.0:
+		push_warning("Pista %s: tratto troppo corto dopo la chiusura (%s)" % [track_name, closure_info])
+
+
+func _finish(zone_iv: Array) -> void:
 
 	normals.resize(n)
 	curv_sign.resize(n)

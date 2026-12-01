@@ -4,6 +4,7 @@ extends Node
 const BL = preload("res://scripts/build_logic.gd")
 
 const SAVE_PATH := "user://save_v2.json"
+const SLOT_COUNT := 3
 const STAT_KEYS := ["top", "accel", "grip", "stab", "autonomy", "react", "rob"]
 const STAT_NAMES := {
 	"top": "Velocità max",
@@ -33,6 +34,11 @@ var tutorial_done := false
 var bench_done := false
 var skipped_steps: Array = []
 var credits := 0
+var slots: Array = []        # 3 macchine: {"build", "color"}
+var active_slot := 0
+var track_choice := "random"  # id della pista o "random"
+var race_track := ""          # pista della gara in corso
+var music_on := true
 
 var body_colors: Array[Color] = [
 	Color("ff8a1f"), Color("ffd23f"), Color("e53935"), Color("8e44ad"),
@@ -48,6 +54,7 @@ func _ready() -> void:
 
 
 func load_game() -> void:
+	_init_slots()
 	if not FileAccess.file_exists(SAVE_PATH):
 		return
 	var f := FileAccess.open(SAVE_PATH, FileAccess.READ)
@@ -56,26 +63,90 @@ func load_game() -> void:
 	var data = JSON.parse_string(f.get_as_text())
 	if typeof(data) != TYPE_DICTIONARY:
 		return
-	var b = data.get("build", {})
-	if typeof(b) == TYPE_DICTIONARY and b.has("mounts"):
-		build = {"mounts": b["mounts"], "wires": b.get("wires", [])}
-	body_color = Color.html(str(data.get("color", "ff8a1f")))
+	var sl = data.get("slots", null)
+	if typeof(sl) == TYPE_ARRAY:
+		for i in mini(sl.size(), SLOT_COUNT):
+			var s = sl[i]
+			if typeof(s) != TYPE_DICTIONARY:
+				continue
+			var b = s.get("build", {})
+			if typeof(b) == TYPE_DICTIONARY and b.has("mounts"):
+				slots[i]["build"] = {"mounts": b["mounts"], "wires": b.get("wires", [])}
+			slots[i]["color"] = str(s.get("color", slots[i]["color"]))
+		active_slot = clampi(int(data.get("active_slot", 0)), 0, SLOT_COUNT - 1)
+	else:
+		# salvataggio vecchio con una sola macchina: diventa la macchina 1
+		var b = data.get("build", {})
+		if typeof(b) == TYPE_DICTIONARY and b.has("mounts"):
+			slots[0]["build"] = {"mounts": b["mounts"], "wires": b.get("wires", [])}
+		slots[0]["color"] = str(data.get("color", "ff8a1f"))
+		active_slot = 0
+	build = slots[active_slot]["build"]
+	body_color = Color.html(slots[active_slot]["color"])
 	level = str(data.get("level", "apprendista"))
 	tutorial_done = bool(data.get("tutorial_done", false))
 	bench_done = bool(data.get("bench_done", false))
 	skipped_steps = data.get("skipped", [])
 	credits = int(data.get("credits", 0))
+	track_choice = str(data.get("track", "random"))
+	music_on = bool(data.get("music", true))
+
+
+func _init_slots() -> void:
+	slots.clear()
+	var defaults := ["ff8a1f", "1e88e5", "2ecc71"]
+	for i in SLOT_COUNT:
+		slots.append({"build": BL.new_build(), "color": defaults[i]})
+	active_slot = 0
+	build = slots[0]["build"]
+	body_color = Color.html(slots[0]["color"])
+
+
+func _sync_active() -> void:
+	if slots.is_empty():
+		_init_slots()
+	slots[active_slot]["build"] = build
+	slots[active_slot]["color"] = body_color.to_html(false)
 
 
 func save_game() -> void:
+	_sync_active()
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f == null:
 		return
 	f.store_string(JSON.stringify({
-		"build": build, "color": body_color.to_html(false), "level": level,
+		"slots": slots, "active_slot": active_slot, "level": level,
 		"tutorial_done": tutorial_done, "bench_done": bench_done,
-		"skipped": skipped_steps, "credits": credits,
+		"skipped": skipped_steps, "credits": credits, "track": track_choice, "music": music_on,
 	}))
+
+
+## Macchina in uso: quella che si modifica in officina e che corre in gara.
+func select_slot(i: int) -> void:
+	_sync_active()
+	active_slot = clampi(i, 0, SLOT_COUNT - 1)
+	build = slots[active_slot]["build"]
+	body_color = Color.html(slots[active_slot]["color"])
+	save_game()
+
+
+## Ricomincia una macchina da capo: telaio vuoto, nessun pezzo e nessun cavo.
+func reset_slot(i: int) -> void:
+	_sync_active()
+	slots[i]["build"] = BL.new_build()
+	if i == active_slot:
+		build = slots[i]["build"]
+	save_game()
+
+
+func slot_build(i: int) -> Dictionary:
+	_sync_active()
+	return slots[i]["build"]
+
+
+func slot_color(i: int) -> Color:
+	_sync_active()
+	return Color.html(slots[i]["color"])
 
 
 func add_credits(n: int) -> void:

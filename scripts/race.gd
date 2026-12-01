@@ -6,6 +6,8 @@ const RaceCar = preload("res://scripts/race_car.gd")
 const BL = preload("res://scripts/build_logic.gd")
 const Catalog = preload("res://scripts/catalog.gd")
 const View3D = preload("res://scripts/race_view3d.gd")
+const Tracks = preload("res://scripts/tracks.gd")
+const Music = preload("res://scripts/music.gd")
 
 const LAPS := 3
 const REWARDS := [300, 200, 120, 60]
@@ -22,6 +24,18 @@ var finish_order: Array = []
 var end_timer := -1.0
 var autoplay := false
 var msg_timer := 0.0
+var track_def: Dictionary = {}
+var music: Node
+var risk_s := 0.0
+var fake_risk := -1.0  # solo per le foto di prova: -- --fake-risk=0.9
+
+# effetti a schermo: bordo giallo/rosso di pericolo e linee di velocità
+var fx_rect: ColorRect
+var risk_bar: Control
+var warn_label: Label
+var track_label: Label
+var music_btn: Button
+var panels: Array = []
 
 # HUD
 var hud: CanvasLayer
@@ -42,8 +56,18 @@ var btn_right: HudButton
 
 func _ready() -> void:
 	autoplay = OS.get_cmdline_user_args().has("--autoplay")
+	var tid := Game.race_track
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--fake-risk="):
+			fake_risk = float(a.substr(12))
+		if a.begins_with("--track="):
+			tid = a.substr(8)
+	if tid == "":
+		tid = Tracks.pick(Game.track_choice)
+	Game.race_track = tid
+	track_def = Tracks.get_track(tid)
 	track = Track.new()
-	track.build()
+	track.build(track_def)
 	add_child(track)
 	_spawn_cars()
 	# La simulazione usa la pista 2D; si vede la versione 3D
@@ -52,7 +76,11 @@ func _ready() -> void:
 		c.visible = false
 	view = View3D.new()
 	add_child(view)
-	view.setup(track, cars, builds)
+	view.setup(track, cars, builds, Tracks.theme_of(track_def))
+	if not autoplay:
+		music = Music.new()
+		add_child(music)
+		music.play_music()
 	_build_hud()
 	get_viewport().size_changed.connect(_layout_hud)
 	_layout_hud()
@@ -177,6 +205,24 @@ func _update_view(_delta: float) -> void:
 	time_label.text = "%.1f s" % t
 	batt_bar.value = player.battery * 100.0
 	speed_bar.value = player.v / (player.vmax * 1.45) * 100.0
+	# rischio di uscita: barra, bordo dello schermo giallo/rosso e avviso
+	var rk: float = player.risk() if fake_risk < 0.0 else fake_risk
+	risk_s = maxf(rk, lerpf(risk_s, rk, 1.0 - exp(-8.0 * _delta)))
+	risk_bar.set_meta("value", risk_s)
+	risk_bar.queue_redraw()
+	var sp: float = clampf((player.v / maxf(player.vmax, 1.0) - 0.8) / 0.4, 0.0, 1.0) if player.state == RaceCar.State.RUN else 0.0
+	var mat := fx_rect.material as ShaderMaterial
+	mat.set_shader_parameter("risk", risk_s)
+	mat.set_shader_parameter("speed", sp)
+	if risk_s > 0.8:
+		warn_label.text = "FRENA!"
+	elif risk_s > 0.55:
+		warn_label.text = "ATTENZIONE"
+	else:
+		warn_label.text = ""
+	warn_label.add_theme_color_override("font_color", Color("ff3b30") if risk_s > 0.8 else Color("ffd23f"))
+	warn_label.modulate.a = 1.0 if risk_s <= 0.8 else 0.6 + 0.4 * sin(t * 18.0)
+	track_label.modulate.a = clampf(countdown, 0.0, 1.0) if phase == 0 else maxf(0.0, track_label.modulate.a - _delta)
 	btn_special.fill = player.gauge
 	btn_special.text = Game.STYLES[player.style]["special"] if player.gauge >= 1.0 else "MOSSA"
 	var near_changer := track.next_zone(floori(player.idx), Track.Zone.CHANGER, 90) >= 0
@@ -218,6 +264,24 @@ func _build_hud() -> void:
 	hud = CanvasLayer.new()
 	add_child(hud)
 	var th := Game.get_theme()
+	fx_rect = ColorRect.new()
+	fx_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var fm := ShaderMaterial.new()
+	fm.shader = _fx_shader()
+	fx_rect.material = fm
+	hud.add_child(fx_rect)
+	# pannelli scuri semitrasparenti dietro le scritte
+	for i in 2:
+		var p := Panel.new()
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0.05, 0.07, 0.12, 0.55)
+		sb.set_corner_radius_all(14)
+		sb.border_color = Color(1, 1, 1, 0.12)
+		sb.set_border_width_all(1)
+		p.add_theme_stylebox_override("panel", sb)
+		p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hud.add_child(p)
+		panels.append(p)
 	pos_label = _label(44)
 	lap_label = _label(24)
 	time_label = _label(20)
@@ -243,6 +307,33 @@ func _build_hud() -> void:
 	var sl := _label(14)
 	sl.text = "VELOCITÀ"
 	sl.name = "SpeedLabel"
+	var rl := _label(14)
+	rl.text = "RISCHIO USCITA"
+	rl.name = "RiskLabel"
+	risk_bar = Control.new()
+	risk_bar.size = Vector2(220, 18)
+	risk_bar.set_meta("value", 0.0)
+	risk_bar.draw.connect(_draw_risk)
+	hud.add_child(risk_bar)
+	warn_label = _label(40)
+	warn_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	track_label = _label(34)
+	track_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	track_label.text = track_def.get("name", "")
+	track_label.add_theme_color_override("font_color", Color("9fe3ff"))
+	music_btn = Button.new()
+	music_btn.theme = th
+	music_btn.name = "MusicButton"
+	music_btn.toggle_mode = true
+	music_btn.button_pressed = Game.music_on
+	music_btn.text = "♪ ON" if Game.music_on else "♪ OFF"
+	music_btn.toggled.connect(func(on: bool):
+		Game.music_on = on
+		Game.save_game()
+		music_btn.text = "♪ ON" if on else "♪ OFF"
+		if music:
+			music.set_enabled(on))
+	hud.add_child(music_btn)
 
 	minimap = Minimap.new()
 	minimap.race = self
@@ -282,8 +373,22 @@ func _layout_hud() -> void:
 	batt_bar.position = Vector2(cx, 28)
 	hud.get_node("SpeedLabel").position = Vector2(cx, 46)
 	speed_bar.position = Vector2(cx, 66)
+	hud.get_node("RiskLabel").position = Vector2(cx, 84)
+	risk_bar.position = Vector2(cx, 104)
+	panels[0].position = Vector2(12, 8)
+	panels[0].size = Vector2(190, 124)
+	panels[1].position = Vector2(cx - 14, 4)
+	panels[1].size = Vector2(248, 126)
+	warn_label.position = Vector2(0, 140)
+	warn_label.size = Vector2(vs.x, 50)
+	track_label.position = Vector2(0, vs.y * 0.28 - 50)
+	track_label.size = Vector2(vs.x, 50)
+	fx_rect.position = Vector2.ZERO
+	fx_rect.size = vs
+	(fx_rect.material as ShaderMaterial).set_shader_parameter("aspect", vs.x / maxf(vs.y, 1.0))
 	minimap.position = Vector2(vs.x - 250, 16)
 	hud.get_node("QuitButton").position = Vector2(vs.x - 340, 18)
+	music_btn.position = Vector2(vs.x - 340, 74)
 	btn_brake.position = Vector2(24 + 95, vs.y - 24 - 75)
 	btn_cheer.position = Vector2(24 + 190 + 20 + 65, vs.y - 24 - 55)
 	btn_boost.position = Vector2(vs.x - 24 - 95, vs.y - 24 - 75)
@@ -323,10 +428,10 @@ func _show_results(rank: Array, reward: int) -> void:
 	h.add_theme_constant_override("separation", 16)
 	h.alignment = BoxContainer.ALIGNMENT_CENTER
 	v.add_child(h)
-	for pair in [["OFFICINA", "res://scenes/workshop.tscn"], ["RIGIOCA", "res://scenes/race.tscn"]]:
+	for pair in [["GARAGE", "res://scenes/garage.tscn"], ["ALTRA PISTA", "res://scenes/track_select.tscn"], ["RIGIOCA", "res://scenes/race.tscn"]]:
 		var b := Button.new()
 		b.text = pair[0]
-		b.custom_minimum_size = Vector2(200, 56)
+		b.custom_minimum_size = Vector2(190, 56)
 		var path: String = pair[1]
 		b.pressed.connect(func(): get_tree().change_scene_to_file(path))
 		h.add_child(b)
@@ -335,6 +440,62 @@ func _show_results(rank: Array, reward: int) -> void:
 	panel.position = (vs - panel.size) * 0.5
 	for b in [btn_boost, btn_brake, btn_cheer, btn_special, btn_left, btn_right]:
 		b.visible = false
+
+
+## Barra del rischio: verde, poi gialla, poi rossa che lampeggia.
+func _draw_risk() -> void:
+	var v: float = risk_bar.get_meta("value", 0.0)
+	var sz := risk_bar.size
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = Color(0.06, 0.09, 0.13, 0.9)
+	bg.set_corner_radius_all(6)
+	risk_bar.draw_style_box(bg, Rect2(Vector2.ZERO, sz))
+	# tacche del gradiente
+	var n := 22
+	var w := (sz.x - 6.0) / n
+	for i in n:
+		var f := (i + 0.5) / n
+		var col := Color("2ecc71").lerp(Color("ffd23f"), clampf(f / 0.55, 0.0, 1.0))
+		if f > 0.55:
+			col = Color("ffd23f").lerp(Color("ff3b30"), clampf((f - 0.55) / 0.35, 0.0, 1.0))
+		var on := f <= v
+		if not on:
+			col = Color(col, 0.13)
+		elif v > 0.8:
+			col = col.lightened(0.25 * (0.5 + 0.5 * sin(t * 18.0)))
+		risk_bar.draw_rect(Rect2(3.0 + i * w + 1.0, 3.0, w - 2.0, sz.y - 6.0), col)
+
+
+func _fx_shader() -> Shader:
+	var sh := Shader.new()
+	sh.code = """
+shader_type canvas_item;
+uniform float risk = 0.0;
+uniform float speed = 0.0;
+uniform float aspect = 1.78;
+float hash(float x) { return fract(sin(x * 91.345) * 47453.5453); }
+void fragment() {
+	vec2 c = UV - 0.5;
+	// bordo di pericolo: giallo, poi rosso che pulsa
+	float e = max(abs(c.x) * 2.0, abs(c.y) * 2.0);
+	float r = smoothstep(0.3, 1.0, risk);
+	float pulse = risk > 0.8 ? 0.7 + 0.3 * sin(TIME * 16.0) : 1.0;
+	float edge = smoothstep(0.55, 1.0, e) * r * pulse;
+	vec3 wc = mix(vec3(1.0, 0.82, 0.15), vec3(1.0, 0.18, 0.12), smoothstep(0.6, 0.95, risk));
+	// linee di velocità che partono dal centro
+	vec2 q = vec2(c.x * aspect, c.y);
+	float ang = atan(q.y, q.x);
+	float d = length(q);
+	float lane = floor(ang * 90.0);
+	float on = step(0.86, hash(lane));
+	float thin = 1.0 - abs(fract(ang * 90.0) - 0.5) * 2.0;
+	float streak = fract(d * 1.6 - TIME * 2.4 - hash(lane + 3.0));
+	float line = on * smoothstep(0.4, 0.9, thin) * smoothstep(0.8, 1.0, streak) * smoothstep(0.38, 0.8, d) * speed * 0.3;
+	float a = clamp(edge * 0.75 + line, 0.0, 0.85);
+	COLOR = vec4(edge > line ? wc : vec3(1.0), a);
+}
+"""
+	return sh
 
 
 # ---------------------------------------------------------------- classi HUD

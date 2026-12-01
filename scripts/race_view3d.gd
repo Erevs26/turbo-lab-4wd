@@ -6,6 +6,7 @@ extends Node3D
 const Track = preload("res://scripts/track.gd")
 const PM = preload("res://scripts/part_models.gd")
 const MK = preload("res://scripts/mesh_kit.gd")
+const Tracks = preload("res://scripts/tracks.gd")
 
 const S := 0.03            # unità 3D per pixel della pista 2D (corsia 38 px = 114 mm)
 const WALL_H := 0.4
@@ -24,10 +25,14 @@ var car_nodes := {}
 var cam: Camera3D
 var cam_fwd := Vector3.FORWARD
 var _cam_init := false
+var th: Dictionary = {}
+var car_fx := {}
+var _shake := 0.0
 
 
-func setup(p_track: Track, cars: Array, builds: Array) -> void:
+func setup(p_track: Track, cars: Array, builds: Array, p_theme: Dictionary = {}) -> void:
 	track = p_track
+	th = p_theme if not p_theme.is_empty() else Tracks.THEMES["prato"]
 	_profile()
 	_environment()
 	_track_mesh()
@@ -39,6 +44,7 @@ func setup(p_track: Track, cars: Array, builds: Array) -> void:
 		holder.add_child(inner)
 		PM.build_car(inner, builds[k], cars[k].color, true, 1.0)
 		car_nodes[cars[k]] = holder
+		car_fx[cars[k]] = _car_effects(holder, th.get("lamps", false))
 	cam = Camera3D.new()
 	cam.fov = 62
 	cam.near = 0.05
@@ -225,7 +231,7 @@ func _track_mesh() -> void:
 		var pm := PlaneMesh.new()
 		pm.size = Vector2(edge * 2.0 * S + 0.6, a.distance_to(b) + 0.2)
 		pit.mesh = pm
-		pit.material_override = MK.mat(Color("2f5e2f"), 0.0, 0.95)
+		pit.material_override = MK.mat(th["pit"], 0.0, 0.95)
 		pit.position = Vector3(mid.x, -0.035, mid.z)
 		pit.look_at_from_position(pit.position, Vector3(b.x, -0.035, b.z), Vector3.UP)
 		add_child(pit)
@@ -268,25 +274,41 @@ func _environment() -> void:
 	var env := Environment.new()
 	var sky := Sky.new()
 	var sm := ProceduralSkyMaterial.new()
-	sm.sky_top_color = Color("4a8fe0")
-	sm.sky_horizon_color = Color("cfe4f7")
-	sm.ground_horizon_color = Color("b9d7a9")
-	sm.ground_bottom_color = Color("4f7d3a")
+	var ground: Array = th["ground"]
+	sm.sky_top_color = th["sky_top"]
+	sm.sky_horizon_color = th["sky_hor"]
+	sm.ground_horizon_color = (ground[1] as Color).lerp(th["sky_hor"], 0.5)
+	sm.ground_bottom_color = ground[0]
+	if th.get("lamps", false):
+		sm.sun_angle_max = 1.0
+		sm.sky_energy_multiplier = 0.8
 	sky.sky_material = sm
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.55
+	env.ambient_light_energy = th["ambient"]
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_exposure = 0.95
 	env.fog_enabled = true
-	env.fog_light_color = Color("cfe4f7")
-	env.fog_density = 0.0015
+	env.fog_light_color = th["fog"]
+	env.fog_density = 0.0015 if not th.get("lamps", false) else 0.004
+	if th.get("lamps", false):
+		# di notte le luci brillano
+		env.glow_enabled = true
+		env.glow_intensity = 0.6
+		env.glow_bloom = 0.0
+		for gl in 7:
+			env.set_glow_level(gl, 1.0 if gl < 2 else 0.0)
+		env.glow_hdr_threshold = 1.0
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_color = Color("4a5a8f")
+		env.ambient_light_energy = 0.9
 	env_node.environment = env
 	add_child(env_node)
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-50, -30, 0)
-	sun.light_energy = 1.0
+	sun.rotation_degrees = th["sun_rot"]
+	sun.light_color = th["sun"]
+	sun.light_energy = th["sun_energy"]
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 22.0
 	add_child(sun)
@@ -300,7 +322,7 @@ func _scenery() -> void:
 		mx = mx.max(p)
 	var c := (mn + mx) * 0.5 * S
 	var size := (mx - mn) * S + Vector2(60, 60)
-	# prato a strisce
+	# terreno a strisce con i colori dell'ambientazione
 	var grass := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(500, 500)
@@ -309,48 +331,55 @@ func _scenery() -> void:
 	var sh := Shader.new()
 	sh.code = """
 shader_type spatial;
+uniform vec3 col_a;
+uniform vec3 col_b;
 varying vec3 wp;
 void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+float h(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 void fragment() {
 	float s = step(0.5, fract(wp.x / 4.0));
-	ALBEDO = mix(vec3(0.19, 0.40, 0.15), vec3(0.22, 0.45, 0.17), s);
+	vec3 c = mix(col_a, col_b, s);
+	c *= 0.94 + 0.08 * h(floor(wp.xz * 3.0));
+	ALBEDO = c;
 	ROUGHNESS = 0.95;
 }
 """
 	sm.shader = sh
+	var gcols: Array = th["ground"]
+	sm.set_shader_parameter("col_a", _lin(gcols[0]))
+	sm.set_shader_parameter("col_b", _lin(gcols[1]))
 	grass.material_override = sm
 	grass.position = Vector3(c.x, -0.04, c.y)
 	add_child(grass)
-	# alberi e gazebo intorno, lontano dalla pista
+	if th.get("sea", false):
+		_sea(c, size)
+	# alberi (o palazzi) intorno, lontano dalla pista
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 77
+	var city: bool = th["tree"] == "city"
 	var spots: Array[Vector3] = []
 	var tries := 0
-	while spots.size() < 70 and tries < 2000:
+	var want := 45 if city else 70
+	var clear := 7.0 if city else 4.0
+	var spread := 0.6 if city else 0.45
+	while spots.size() < want and tries < 3000:
 		tries += 1
-		var p := Vector2(rng.randf_range(c.x - size.x * 0.45, c.x + size.x * 0.45), rng.randf_range(c.y - size.y * 0.45, c.y + size.y * 0.45))
+		var p := Vector2(rng.randf_range(c.x - size.x * spread, c.x + size.x * spread), rng.randf_range(c.y - size.y * spread, c.y + size.y * spread))
+		if th.get("sea", false) and p.y > c.y + size.y * 0.5 - 30.0 + 4.0:
+			continue
 		var ok := true
 		for k in range(0, track.n, 6):
-			if (track.center[k] * S).distance_to(p) < 4.0:
+			if (track.center[k] * S).distance_to(p) < clear:
 				ok = false
 				break
 		if ok:
+			for q in spots:
+				if city and Vector2(q.x, q.z).distance_to(p) < 5.5:
+					ok = false
+					break
+		if ok:
 			spots.append(Vector3(p.x, 0, p.y))
-	var trunk := CylinderMesh.new()
-	trunk.top_radius = 0.18
-	trunk.bottom_radius = 0.25
-	trunk.height = 2.0
-	var crown := SphereMesh.new()
-	crown.radius = 1.4
-	crown.height = 2.4
-	var mt := _multi(trunk, Color("6d4c33"), spots.size())
-	var mc := _multi(crown, Color("3f7f34"), spots.size())
-	for i in spots.size():
-		var s := rng.randf_range(0.8, 1.5)
-		var b := Basis().scaled(Vector3.ONE * s)
-		mt.multimesh.set_instance_transform(i, Transform3D(b, spots[i] + Vector3(0, 1.0 * s, 0)))
-		mc.multimesh.set_instance_transform(i, Transform3D(b.rotated(Vector3.UP, rng.randf() * TAU), spots[i] + Vector3(0, 2.6 * s, 0)))
-		mc.multimesh.set_instance_color(i, Color("3f7f34").lerp(Color("5c9a3c"), rng.randf()))
+	_trees(spots, rng)
 	# gazebo colorati vicino al traguardo
 	var start := _pt(0, 0.0)
 	var side := Vector3(track.normals[0].x, 0, track.normals[0].y)
@@ -359,7 +388,8 @@ void fragment() {
 	for i in 3:
 		var pos := start + side * -6.0 + fwd * (i * 4.0 - 4.0)
 		pos.y = 0
-		_tent(pos, cols[i])
+		if _free(Vector2(pos.x, pos.z), 4.6):
+			_tent(pos, cols[i])
 	_venue(c)
 
 
@@ -444,6 +474,7 @@ func update_view(cars: Array, player, delta: float) -> void:
 		var b := Basis.looking_at(fwd, Vector3.UP)
 		b = b * Basis(Vector3.RIGHT, pitch) * Basis(Vector3.FORWARD, roll)
 		holder.transform = Transform3D(b, p3)
+		_update_fx(c, holder)
 	# telecamera da dietro, morbida
 	var o: float = track.lane_offset(player.lane)
 	var anchor := surface(player.idx, o)
@@ -460,7 +491,11 @@ func update_view(cars: Array, player, delta: float) -> void:
 		cam.position = target
 		_cam_init = true
 	cam.position = cam.position.lerp(target, 1.0 - exp(-8.0 * delta))
-	cam.look_at(anchor + cam_fwd * 2.2 + Vector3(0, 0.25, 0), Vector3.UP)
+	# leggero tremolio quando la macchina slitta
+	var shake_amt: float = clampf(player.slip, 0.0, 1.0) * 0.06 if player.state == 0 else 0.0
+	_shake += delta * 40.0
+	var jig := Vector3(sin(_shake * 1.3), sin(_shake * 1.7), 0) * shake_amt
+	cam.look_at(anchor + cam_fwd * 2.2 + Vector3(0, 0.25, 0) + jig, Vector3.UP)
 	var boost: float = clampf(player.v / maxf(player.vmax, 1.0), 0.0, 1.5)
 	cam.fov = lerpf(cam.fov, 58.0 + boost * 10.0, k)
 
@@ -510,6 +545,8 @@ func _venue(center: Vector2) -> void:
 	_bushes(center, rng)
 	_hills(center, rng)
 	_clouds(center, rng)
+	if th.get("lamps", false):
+		_lamps(edge_u)
 
 
 func _start_gantry(edge_u: float) -> void:
@@ -680,7 +717,7 @@ func _bushes(center: Vector2, rng: RandomNumberGenerator) -> void:
 	var mm := _multi(sph, Color.WHITE, xfs.size())
 	for i in xfs.size():
 		mm.multimesh.set_instance_transform(i, xfs[i])
-		mm.multimesh.set_instance_color(i, Color("2f6b2a").lerp(Color("4f8f3a"), rng.randf()))
+		mm.multimesh.set_instance_color(i, (th["bush"][0] as Color).lerp(th["bush"][1], rng.randf()))
 
 
 func _hills(center: Vector2, rng: RandomNumberGenerator) -> void:
@@ -693,7 +730,7 @@ func _hills(center: Vector2, rng: RandomNumberGenerator) -> void:
 		var s := rng.randf_range(18, 34)
 		var p := center + Vector2(cos(a), sin(a)) * rng.randf_range(70, 110)
 		mm.multimesh.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(s, s * rng.randf_range(0.25, 0.45), s)), Vector3(p.x, -s * 0.1, p.y)))
-		mm.multimesh.set_instance_color(i, Color("4d7f3b").lerp(Color("6c9a4b"), rng.randf()))
+		mm.multimesh.set_instance_color(i, (th["hill"][0] as Color).lerp(th["hill"][1], rng.randf()))
 	# montagne lontane
 	var cone := CylinderMesh.new()
 	cone.top_radius = 0.0
@@ -706,10 +743,13 @@ func _hills(center: Vector2, rng: RandomNumberGenerator) -> void:
 		var p := center + Vector2(cos(a), sin(a)) * rng.randf_range(150, 190)
 		var s := rng.randf_range(40, 70)
 		mt.multimesh.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(s, s * 0.7, s)), Vector3(p.x, s * 0.3, p.y)))
-		mt.multimesh.set_instance_color(i, Color("8ea3b8").lerp(Color("a9bccd"), rng.randf()))
+		mt.multimesh.set_instance_color(i, (th["mount"][0] as Color).lerp(th["mount"][1], rng.randf()))
 
 
 func _clouds(center: Vector2, rng: RandomNumberGenerator) -> void:
+	if float(th["clouds"]) <= 0.0:
+		_stars(center, rng)
+		return
 	var xfs: Array[Transform3D] = []
 	for i in 14:
 		var c := center + Vector2(rng.randf_range(-120, 120), rng.randf_range(-120, 120))
@@ -732,9 +772,362 @@ func _clouds(center: Vector2, rng: RandomNumberGenerator) -> void:
 	var mi := MultiMeshInstance3D.new()
 	mi.multimesh = mm
 	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(1, 1, 1, 0.92)
+	m.albedo_color = Color(1, 1, 1, th["clouds"])
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mi.material_override = m
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
+
+
+# ---------------------------------------------------------------- ambientazioni: alberi, mare, luci, effetti
+
+func _lin(c: Color) -> Vector3:
+	var l := c.srgb_to_linear()
+	return Vector3(l.r, l.g, l.b)
+
+
+func _trees(spots: Array[Vector3], rng: RandomNumberGenerator) -> void:
+	var leaf: Array = th["leaf"]
+	var n := spots.size()
+	match th["tree"]:
+		"pine":
+			var trunk := CylinderMesh.new()
+			trunk.top_radius = 0.12
+			trunk.bottom_radius = 0.18
+			trunk.height = 1.0
+			var cone := CylinderMesh.new()
+			cone.top_radius = 0.0
+			cone.bottom_radius = 1.0
+			cone.height = 1.6
+			cone.radial_segments = 9
+			var mt := _multi(trunk, Color("5a3d29"), n)
+			var mc := _multi(cone, Color.WHITE, n * 2)
+			var snow := _multi(cone, Color.WHITE, n)
+			for i in n:
+				var s := rng.randf_range(0.8, 1.6)
+				var p := spots[i]
+				mt.multimesh.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * s), p + Vector3(0, 0.5 * s, 0)))
+				var col := (leaf[0] as Color).lerp(leaf[1], rng.randf())
+				mc.multimesh.set_instance_transform(i * 2, Transform3D(Basis().scaled(Vector3(1.2, 1.0, 1.2) * s), p + Vector3(0, 1.6 * s, 0)))
+				mc.multimesh.set_instance_transform(i * 2 + 1, Transform3D(Basis().scaled(Vector3(0.85, 0.9, 0.85) * s), p + Vector3(0, 2.5 * s, 0)))
+				mc.multimesh.set_instance_color(i * 2, col)
+				mc.multimesh.set_instance_color(i * 2 + 1, col.lightened(0.05))
+				snow.multimesh.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(0.45, 0.45, 0.45) * s), p + Vector3(0, 3.0 * s, 0)))
+				snow.multimesh.set_instance_color(i, Color("f5f8fb"))
+		"cactus":
+			var col_m := CylinderMesh.new()
+			col_m.top_radius = 0.22
+			col_m.bottom_radius = 0.25
+			col_m.height = 1.0
+			col_m.radial_segments = 10
+			var mc := _multi(col_m, Color.WHITE, n * 5)
+			var rocks := SphereMesh.new()
+			rocks.radius = 1.0
+			rocks.height = 1.4
+			rocks.radial_segments = 7
+			rocks.rings = 4
+			var mr := _multi(rocks, Color.WHITE, n)
+			for i in n:
+				var s := rng.randf_range(0.8, 1.5)
+				var p := spots[i]
+				var b := Basis(Vector3.UP, rng.randf() * TAU)
+				var col := (leaf[0] as Color).lerp(leaf[1], rng.randf())
+				var parts := [
+					[Vector3(0, 1.3, 0), Vector3(1, 2.6, 1)],
+					[Vector3(0.45, 1.3, 0), Vector3(0.6, 0.6, 0.6)],
+					[Vector3(0.6, 1.8, 0), Vector3(0.6, 1.1, 0.6)],
+					[Vector3(-0.45, 1.0, 0), Vector3(0.6, 0.6, 0.6)],
+					[Vector3(-0.6, 1.4, 0), Vector3(0.6, 0.9, 0.6)],
+				]
+				for j in 5:
+					var off: Vector3 = parts[j][0]
+					var sc: Vector3 = parts[j][1]
+					var pb := b * Basis().scaled(sc * s)
+					if j == 1 or j == 3:
+						pb = b * Basis(Vector3.FORWARD, PI * 0.5) * Basis().scaled(sc * s)
+					mc.multimesh.set_instance_transform(i * 5 + j, Transform3D(pb, p + b * (off * s)))
+					mc.multimesh.set_instance_color(i * 5 + j, col)
+				var rp := p + Vector3(rng.randf_range(-2, 2), 0, rng.randf_range(-2, 2))
+				var rs := rng.randf_range(0.4, 1.1)
+				mr.multimesh.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(rs * 1.3, rs * 0.7, rs)), rp))
+				mr.multimesh.set_instance_color(i, (th["hill"][0] as Color).lerp(th["hill"][1], rng.randf()))
+		"palm":
+			var trunk := CylinderMesh.new()
+			trunk.top_radius = 0.1
+			trunk.bottom_radius = 0.17
+			trunk.height = 1.0
+			trunk.radial_segments = 8
+			var leaf_m := BoxMesh.new()
+			leaf_m.size = Vector3(1.6, 0.04, 0.35)
+			var mt := _multi(trunk, Color("8a6a45"), n)
+			var ml := _multi(leaf_m, Color.WHITE, n * 7)
+			for i in n:
+				var s := rng.randf_range(0.9, 1.4)
+				var p := spots[i]
+				var lean := Basis(Vector3.UP, rng.randf() * TAU) * Basis(Vector3.RIGHT, rng.randf_range(0.05, 0.22))
+				var h := 3.6 * s
+				mt.multimesh.set_instance_transform(i, Transform3D(lean * Basis().scaled(Vector3(s, h, s)), p + lean * Vector3(0, h * 0.5, 0)))
+				var top := p + lean * Vector3(0, h, 0)
+				var col := (leaf[0] as Color).lerp(leaf[1], rng.randf())
+				for j in 7:
+					var a := TAU * j / 7.0 + rng.randf() * 0.3
+					var lb := Basis(Vector3.UP, a) * Basis(Vector3.FORWARD, -0.45) * Basis().scaled(Vector3.ONE * s)
+					ml.multimesh.set_instance_transform(i * 7 + j, Transform3D(lb, top + Basis(Vector3.UP, a) * Vector3(0.7 * s, -0.25 * s, 0)))
+					ml.multimesh.set_instance_color(i * 7 + j, col)
+		"city":
+			_buildings(spots, rng)
+		_:
+			var trunk := CylinderMesh.new()
+			trunk.top_radius = 0.18
+			trunk.bottom_radius = 0.25
+			trunk.height = 2.0
+			var crown := SphereMesh.new()
+			crown.radius = 1.4
+			crown.height = 2.4
+			var mt := _multi(trunk, Color("6d4c33"), n)
+			var mc := _multi(crown, Color.WHITE, n)
+			for i in n:
+				var s := rng.randf_range(0.8, 1.5)
+				var b := Basis().scaled(Vector3.ONE * s)
+				mt.multimesh.set_instance_transform(i, Transform3D(b, spots[i] + Vector3(0, 1.0 * s, 0)))
+				mc.multimesh.set_instance_transform(i, Transform3D(b.rotated(Vector3.UP, rng.randf() * TAU), spots[i] + Vector3(0, 2.6 * s, 0)))
+				mc.multimesh.set_instance_color(i, (leaf[0] as Color).lerp(leaf[1], rng.randf()))
+
+
+## Palazzi con finestre accese (pista di notte).
+func _buildings(spots: Array[Vector3], rng: RandomNumberGenerator) -> void:
+	var bm := BoxMesh.new()
+	bm.size = Vector3.ONE
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.use_custom_data = true
+	mm.mesh = bm
+	mm.instance_count = spots.size()
+	var palette := [Color("2a3350"), Color("343c5c"), Color("232a44"), Color("3d3550")]
+	for i in spots.size():
+		var w := rng.randf_range(2.5, 4.5)
+		var d := rng.randf_range(2.5, 4.5)
+		var h := rng.randf_range(4.0, 14.0)
+		var b := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(w, h, d))
+		mm.set_instance_transform(i, Transform3D(b, spots[i] + Vector3(0, h * 0.5, 0)))
+		mm.set_instance_color(i, palette[rng.randi() % palette.size()])
+		mm.set_instance_custom_data(i, Color(w, h, d, rng.randf()))
+	var mi := MultiMeshInstance3D.new()
+	mi.multimesh = mm
+	var sm := ShaderMaterial.new()
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+varying vec3 lp;
+varying vec3 sz;
+varying float seed;
+varying vec3 base;
+void vertex() {
+	lp = VERTEX;
+	sz = INSTANCE_CUSTOM.xyz;
+	seed = INSTANCE_CUSTOM.w;
+	base = COLOR.rgb;
+}
+float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7)) + seed * 17.0) * 43758.5453); }
+void fragment() {
+	vec3 p = (lp + 0.5) * sz;
+	vec2 uv = abs(lp.x) > 0.49 ? p.zy : p.xy;
+	vec2 cell = floor(uv / vec2(0.7, 0.9));
+	vec2 f = fract(uv / vec2(0.7, 0.9));
+	float win = step(0.2, f.x) * step(f.x, 0.8) * step(0.25, f.y) * step(f.y, 0.75);
+	float on = step(0.68, h(cell));
+	if (abs(lp.y) > 0.49 || p.y < 0.6) { win = 0.0; }
+	ALBEDO = base * 0.6;
+	ROUGHNESS = 0.8;
+	EMISSION = vec3(1.0, 0.82, 0.45) * win * on * 1.1;
+}
+"""
+	sm.shader = sh
+	mi.material_override = sm
+	add_child(mi)
+
+
+func _sea(c: Vector2, size: Vector2) -> void:
+	var shore_z := c.y + size.y * 0.5 - 30.0
+	var sea := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(500, 200)
+	pm.subdivide_width = 40
+	pm.subdivide_depth = 16
+	sea.mesh = pm
+	var sm := ShaderMaterial.new()
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+uniform float shore_z;
+varying vec3 wp;
+void vertex() {
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	VERTEX.y += sin(wp.x * 0.35 + TIME * 1.3) * 0.08 + sin(wp.z * 0.5 + TIME) * 0.06;
+}
+void fragment() {
+	float deep_f = smoothstep(0.0, 8.0, wp.z - shore_z);
+	vec3 deep = vec3(0.05, 0.22, 0.38);
+	vec3 shallow = vec3(0.18, 0.55, 0.62);
+	float spark = pow(max(sin(wp.x * 2.1 + TIME * 2.0) * sin(wp.z * 1.7 - TIME * 1.4), 0.0), 12.0);
+	ALBEDO = mix(shallow, deep, deep_f) + vec3(spark * 0.5);
+	ROUGHNESS = 0.15;
+	SPECULAR = 0.8;
+}
+"""
+	sm.shader = sh
+	sm.set_shader_parameter("shore_z", shore_z)
+	sea.material_override = sm
+	sea.position = Vector3(c.x, -0.02, shore_z + 100.0)
+	add_child(sea)
+	# schiuma sulla riva
+	MK.box(self, Vector3(500, 0.02, 0.6), Vector3(c.x, -0.015, shore_z), Color("f4efe2"), 0.0)
+
+
+func _stars(center: Vector2, rng: RandomNumberGenerator) -> void:
+	var sph := SphereMesh.new()
+	sph.radius = 0.35
+	sph.height = 0.7
+	sph.radial_segments = 6
+	sph.rings = 3
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = sph
+	mm.instance_count = 260
+	for i in 260:
+		var a := rng.randf() * TAU
+		var e := rng.randf_range(0.12, 1.3)
+		var r := 170.0
+		var p := Vector3(center.x + cos(a) * cos(e) * r, sin(e) * r, center.y + sin(a) * cos(e) * r)
+		mm.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * rng.randf_range(0.5, 1.4)), p))
+	var mi := MultiMeshInstance3D.new()
+	mi.multimesh = mm
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = Color(1.0, 1.0, 1.0)
+	m.disable_fog = true
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+
+
+## Lampioni lungo la pista con luce calda.
+func _lamps(edge_u: float) -> void:
+	var poles: Array[Transform3D] = []
+	var heads: Array[Transform3D] = []
+	var lights := 0
+	var every := 22
+	for k in range(6, track.n, every):
+		var fr := _frame(k)
+		var sd := 1.0 if (k / every) % 2 == 0 else -1.0
+		var p := _pt(k, sd * _edge_px())
+		var q: Vector3 = Vector3(p.x, 0, p.z) + fr["n"] * sd * 1.1
+		if not _free(Vector2(q.x, q.z), edge_u + 0.6):
+			continue
+		poles.append(Transform3D(Basis(), q + Vector3(0, 1.6, 0)))
+		heads.append(Transform3D(Basis(), q + Vector3(0, 3.2, 0) - fr["n"] * sd * 0.5))
+		if lights < 8 and (k / every) % 4 == 0:
+			var ol := OmniLight3D.new()
+			ol.position = q + Vector3(0, 3.0, 0) - fr["n"] * sd * 0.8
+			ol.light_color = Color("ffd9a0")
+			ol.light_energy = 2.0
+			ol.omni_range = 7.0
+			add_child(ol)
+			lights += 1
+	var pm := CylinderMesh.new()
+	pm.top_radius = 0.04
+	pm.bottom_radius = 0.06
+	pm.height = 3.2
+	var mp := _multi(pm, Color("3a4152"), poles.size())
+	for i in poles.size():
+		mp.multimesh.set_instance_transform(i, poles[i])
+	var hm := BoxMesh.new()
+	hm.size = Vector3(0.5, 0.12, 0.25)
+	var mh := MultiMesh.new()
+	mh.transform_format = MultiMesh.TRANSFORM_3D
+	mh.mesh = hm
+	mh.instance_count = heads.size()
+	for i in heads.size():
+		mh.set_instance_transform(i, heads[i])
+	var mi := MultiMeshInstance3D.new()
+	mi.multimesh = mh
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color("fff1d0")
+	m.emission_enabled = true
+	m.emission = Color("ffd9a0")
+	m.emission_energy_multiplier = 3.0
+	mi.material_override = m
+	add_child(mi)
+
+
+## Effetti della macchina: scintille quando slitta, scia azzurra della spinta, fari di notte.
+func _car_effects(holder: Node3D, night: bool) -> Dictionary:
+	var sparks := CPUParticles3D.new()
+	sparks.amount = 24
+	sparks.lifetime = 0.35
+	sparks.emitting = false
+	sparks.local_coords = false
+	sparks.direction = Vector3(0, 1, 1)
+	sparks.spread = 50.0
+	sparks.initial_velocity_min = 2.0
+	sparks.initial_velocity_max = 4.5
+	sparks.gravity = Vector3(0, -14, 0)
+	var sm := SphereMesh.new()
+	sm.radius = 0.035
+	sm.height = 0.07
+	sm.radial_segments = 4
+	sm.rings = 2
+	var smat := StandardMaterial3D.new()
+	smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	smat.albedo_color = Color(1.0, 0.75, 0.2)
+	sm.material = smat
+	sparks.mesh = sm
+	sparks.position = Vector3(0, 0.08, 0.55)
+	holder.add_child(sparks)
+	var trail := CPUParticles3D.new()
+	trail.amount = 30
+	trail.lifetime = 0.45
+	trail.emitting = false
+	trail.local_coords = false
+	trail.direction = Vector3(0, 0.3, 1)
+	trail.spread = 12.0
+	trail.initial_velocity_min = 0.6
+	trail.initial_velocity_max = 1.4
+	trail.gravity = Vector3.ZERO
+	var curve := Curve.new()
+	curve.add_point(Vector2(0, 1))
+	curve.add_point(Vector2(1, 0))
+	trail.scale_amount_curve = curve
+	var tm := SphereMesh.new()
+	tm.radius = 0.1
+	tm.height = 0.2
+	tm.radial_segments = 6
+	tm.rings = 3
+	var tmat := StandardMaterial3D.new()
+	tmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	tmat.albedo_color = Color(0.45, 0.85, 1.0, 0.55)
+	tmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	tm.material = tmat
+	trail.mesh = tm
+	trail.position = Vector3(0, 0.25, 0.75)
+	holder.add_child(trail)
+	if night:
+		var hm := StandardMaterial3D.new()
+		hm.albedo_color = Color("fff6d8")
+		hm.emission_enabled = true
+		hm.emission = Color("fff6d8")
+		hm.emission_energy_multiplier = 4.0
+		for x in [-0.03, 0.03]:
+			var hl := MK.box(holder, Vector3(0.16, 0.08, 0.04), Vector3(x * 10.0, 0.22, -0.8), Color("fff6d8"), 0.0)
+			hl.material_override = hm
+	return {"sparks": sparks, "trail": trail}
+
+
+func _update_fx(c, holder: Node3D) -> void:
+	var fx: Dictionary = car_fx[c]
+	var running: bool = c.state == 0 and holder.visible
+	(fx["sparks"] as CPUParticles3D).emitting = running and c.slip > 0.15 and not c.airborne
+	var boosting: bool = running and c.v > c.vmax * 0.95 and not c.airborne
+	(fx["trail"] as CPUParticles3D).emitting = boosting

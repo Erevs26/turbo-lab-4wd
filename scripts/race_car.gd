@@ -251,6 +251,37 @@ func sim(dt: float, now: float, cars: Array) -> void:
 	_advance(v * dt)
 
 
+## Rischio di uscire di pista (0 = tranquillo, 1 = sta per volare fuori).
+## Conta lo slittamento in corso e le curve o i salti davanti affrontati troppo veloci
+## rispetto a quanto si riesce ancora a frenare (compreso il ritardo dei comandi).
+func risk() -> float:
+	if state != State.RUN:
+		return 0.0
+	var r := clampf(slip, 0.0, 1.0)
+	if airborne:
+		var limit := stab_v * (1.6 if special_t > 0.0 and style == "montagna" else 1.0)
+		return maxf(r, clampf((v / limit - 0.85) / 0.25, 0.0, 1.0))
+	var i := floori(idx)
+	var react := v * delay
+	var look := int((v * v / (2.0 * BRAKE_DECEL) + react + 60.0) / Track.STEP)
+	for k in range(0, look + 1, 2):
+		var j := i + k
+		var dist := maxf(k * Track.STEP - react, 0.0)
+		var rad := track.radius_at(lane, j)
+		if rad < 3000.0:
+			var lim := sqrt(grip_k * rad)
+			if special_t > 0.0 and style == "artiglio":
+				lim *= 1.6
+			var reach := sqrt(lim * lim + 2.0 * BRAKE_DECEL * dist)
+			r = maxf(r, clampf((v / reach - 0.85) / 0.25, 0.0, 1.0))
+		if track.zone_at(j) == Track.Zone.JUMP:
+			var sv := stab_v * (1.6 if special_t > 0.0 and style == "montagna" else 1.0)
+			var reach_j := sqrt(sv * sv + 2.0 * BRAKE_DECEL * dist)
+			r = maxf(r, clampf((v / reach_j - 0.85) / 0.25, 0.0, 1.0))
+			break
+	return r
+
+
 func _advance(d: float) -> void:
 	while d > 0.0:
 		var i := floori(idx)
@@ -329,6 +360,7 @@ func think(now: float, cars: Array) -> void:
 				break
 		if track.zone_at(j) == Track.Zone.JUMP and not airborne:
 			var sv := stab_v * margin * (1.5 if style == "montagna" and special_t > 0.5 else 1.0)
+			curve_soon = true  # niente spinta prima di un salto
 			if v > sv and (v * v - sv * sv) / (2.0 * BRAKE_DECEL) >= dist:
 				want_brake = true
 			break
