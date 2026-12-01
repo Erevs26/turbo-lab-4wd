@@ -22,6 +22,7 @@ static func build_car(root: Node3D, build: Dictionary, body_col: Color, show_bod
 	cn.name = "chassis"
 	root.add_child(cn)
 	chassis_model(cn, ch, deck)
+	var fit := BL.body_fit(build)
 	for m in build["mounts"]:
 		if m == "chassis":
 			continue
@@ -38,7 +39,11 @@ static func build_car(root: Node3D, build: Dictionary, body_col: Color, show_bod
 		match p["cat"]:
 			"carrozzeria":
 				n.position.y = deck
-				body_model(n, p, float(ch["length"]), body_col, body_alpha)
+				body_model(n, p, float(ch["length"]), body_col, body_alpha, fit)
+			"alettone":
+				# appoggiato sulla coda, anche se la scocca si è alzata
+				n.position.y = maxf(n.position.y, deck + BL.body_top_at(fit, n.position.z) + 0.03)
+				part_model(n, p, side, body_col)
 			_:
 				part_model(n, p, side, body_col)
 
@@ -62,16 +67,11 @@ static func part_model(n: Node3D, p: Dictionary, side: float, body_col: Color) -
 	var col := Color(p.get("color", "888888"))
 	match p["cat"]:
 		"motore":
-			MK.cyl(n, 0.1, 0.25, Vector3(0, 0.1, 0), SILVER, Vector3(0, 0, 90), 0.85)
-			MK.cyl(n, 0.101, 0.1, Vector3(0.03, 0.1, 0), col, Vector3(0, 0, 90), 0.3)
-			MK.cyl(n, 0.07, 0.04, Vector3(-0.14, 0.1, 0), Color("e0e0e0"), Vector3(0, 0, 90), 0.2)
-			MK.cyl(n, 0.012, 0.42, Vector3(0, 0.1, 0), SILVER, Vector3(0, 0, 90), 0.9, 8)
-			for z in [-0.04, 0.04]:
-				MK.box(n, Vector3(0.02, 0.04, 0.015), Vector3(-0.16, 0.14, z), COPPER, 0.8)
+			motor_model(n, p)
 		"ingranaggi":
 			MK.box(n, Vector3(0.36, 0.1, 0.12), Vector3(0, 0.05, 0), Color("2a2a2a"))
-			MK.cyl(n, 0.09, 0.02, Vector3(0.2, 0.1, 0), col, Vector3(0, 0, 90), 0.0, 20)
-			MK.cyl(n, 0.035, 0.03, Vector3(0.2, 0.1, -0.09), col.darkened(0.2), Vector3(0, 0, 90), 0.0, 12)
+			MK.cyl(n, 0.08, 0.02, Vector3(0.19, 0.085, 0), col, Vector3(0, 0, 90), 0.0, 20)
+			MK.cyl(n, 0.035, 0.03, Vector3(0.19, 0.085, -0.07), col.darkened(0.2), Vector3(0, 0, 90), 0.0, 12)
 		"gomme":
 			var r := float(p["dia"]) / 200.0
 			var w := float(p["wid"]) / 100.0
@@ -153,6 +153,91 @@ static func part_model(n: Node3D, p: Dictionary, side: float, body_col: Color) -
 				MK.box(n, Vector3(span, 0.02, float(p["chord"])), Vector3(0, -0.06, 0), wc, 0.0, Vector3(-15, 0, 0))
 
 
+## Motori: stesso ingombro (25 x 20 x 17 mm circa), forme diverse per riconoscerli.
+## L'asse è lungo x, il centro dell'albero a 0.085 sopra l'aggancio.
+static func motor_model(n: Node3D, p: Dictionary) -> void:
+	var col := Color(p.get("color", "888888"))
+	var cy := 0.085
+	var axis := Vector3(0, 0, 90)
+	var top := cy + 0.08
+	match p.get("shape", "flat"):
+		"flat":
+			# lattina classica coi fianchi piatti e tappo di plastica bianco
+			var can := MK.cyl(n, 0.1, 0.22, Vector3(0.015, cy, 0), SILVER, axis, 0.85)
+			can.scale = Vector3(0.78, 1, 1)
+			var band := MK.cyl(n, 0.102, 0.07, Vector3(0.04, cy, 0), col, axis, 0.3)
+			band.scale = Vector3(0.78, 1, 1)
+			var cap := MK.cyl(n, 0.09, 0.05, Vector3(-0.115, cy, 0), Color("ece7da"), axis, 0.0)
+			cap.scale = Vector3(0.78, 1, 1)
+			top = cy + 0.078
+		"square":
+			# corpo squadrato a spigoli smussati, alette di raffreddamento sopra
+			var rr := 0.025
+			MK.box(n, Vector3(0.23, 0.15, 0.17 - rr * 2), Vector3(0.01, cy, 0), col, 0.5)
+			MK.box(n, Vector3(0.23, 0.15 - rr * 2, 0.17), Vector3(0.01, cy, 0), col, 0.5)
+			for y in [-0.075 + rr, 0.075 - rr]:
+				for z in [-0.085 + rr, 0.085 - rr]:
+					MK.cyl(n, rr, 0.23, Vector3(0.01, cy + y, z), col, axis, 0.5, 12)
+			for i in 4:
+				MK.box(n, Vector3(0.018, 0.012, 0.15), Vector3(-0.06 + i * 0.045, cy + 0.08, 0), col.lightened(0.25), 0.6)
+			MK.box(n, Vector3(0.04, 0.13, 0.15), Vector3(-0.12, cy, 0), Color("2b2b2b"))
+			top = cy + 0.086
+		"vented":
+			# lattina nera con prese d'aria e campana rossa
+			var can := MK.cyl(n, 0.095, 0.22, Vector3(0.015, cy, 0), Color("1c1c1c"), axis, 0.6)
+			can.scale = Vector3(0.82, 1, 1)
+			var bell := MK.cyl(n, 0.097, 0.06, Vector3(0.1, cy, 0), col, axis, 0.4)
+			bell.scale = Vector3(0.82, 1, 1)
+			for z in [-0.096, 0.096]:
+				for i in 3:
+					MK.box(n, Vector3(0.035, 0.022, 0.006), Vector3(-0.05 + i * 0.05, cy, z), Color("5a5a5a"), 0.2)
+			var cap := MK.cyl(n, 0.085, 0.05, Vector3(-0.115, cy, 0), col.darkened(0.3), axis, 0.2)
+			cap.scale = Vector3(0.82, 1, 1)
+			top = cy + 0.078
+		"finned":
+			# nucleo dorato con anelli dissipatori
+			var core := MK.cyl(n, 0.075, 0.24, Vector3(0.005, cy, 0), col.darkened(0.15), axis, 0.9)
+			core.scale = Vector3(0.95, 1, 1)
+			for i in 7:
+				var fin := MK.cyl(n, 0.098, 0.012, Vector3(-0.09 + i * 0.03, cy, 0), col, axis, 0.85)
+				fin.scale = Vector3(0.82, 1, 1)
+			MK.cyl(n, 0.08, 0.03, Vector3(-0.125, cy, 0), Color("333333"), axis, 0.2)
+			top = cy + 0.08
+		"round":
+			# tutto tondo e più lungo, fasce argento e tappo in ottone
+			MK.cyl(n, 0.085, 0.24, Vector3(0.005, cy, 0), col, axis, 0.4)
+			for x in [-0.06, 0.07]:
+				MK.cyl(n, 0.087, 0.018, Vector3(x, cy, 0), SILVER, axis, 0.9)
+			MK.cyl(n, 0.07, 0.04, Vector3(-0.13, cy, 0), Color("b5913a"), axis, 0.8)
+			top = cy + 0.085
+		"hex":
+			# lattina esagonale con ventola posteriore
+			var hexc := MK.cyl(n, 0.098, 0.22, Vector3(0.015, cy, 0), col, axis, 0.7, 6)
+			hexc.rotate_object_local(Vector3.UP, deg_to_rad(30))
+			hexc.scale = Vector3(0.88, 1, 1)
+			MK.cyl(n, 0.075, 0.035, Vector3(-0.115, cy, 0), Color("1a1a1a"), axis, 0.2)
+			for i in 6:
+				var blade := MK.box(n, Vector3(0.012, 0.11, 0.022), Vector3(-0.137, cy, 0), Color("9e9e9e"), 0.6)
+				blade.rotation_degrees = Vector3(i * 30.0, 0, 0)
+			top = cy + 0.086
+	# albero e morsetti, uguali per tutti
+	var shaft := MK.cyl(n, 0.012, 0.42, Vector3(0, cy, 0), SILVER, axis, 0.9, 8)
+	shaft.name = "shaft"
+	for z in [-0.04, 0.04]:
+		MK.box(n, Vector3(0.02, 0.04, 0.015), Vector3(-0.15, cy + 0.05, z), COPPER, 0.8)
+	# sigla stampata sopra
+	var lab := Label3D.new()
+	lab.text = str(p.get("code", ""))
+	lab.font_size = 48
+	lab.outline_size = 0
+	lab.pixel_size = 0.0011
+	lab.modulate = Color("ffffff") if p.get("shape", "") != "flat" else Color("222222")
+	lab.position = Vector3(0.02, top + 0.003, 0)
+	lab.rotation_degrees = Vector3(-90, 0, 0)
+	lab.double_sided = false
+	n.add_child(lab)
+
+
 static func _pcb(n: Node3D, size: Vector3, col: Color) -> void:
 	MK.box(n, size, Vector3(0, size.y * 0.5, 0), col, 0.1)
 	# fori di fissaggio
@@ -161,20 +246,22 @@ static func _pcb(n: Node3D, size: Vector3, col: Color) -> void:
 			MK.cyl(n, 0.008, size.y * 1.1, Vector3(x, size.y * 0.5, z), GOLD, Vector3.ZERO, 0.8, 8)
 
 
-static func body_model(n: Node3D, p: Dictionary, length: float, col: Color, alpha := 1.0) -> void:
+static func body_model(n: Node3D, p: Dictionary, length: float, col: Color, alpha := 1.0, fit := {}) -> void:
 	var half := length * 0.5 * 1.02
 	var bm := MK.mat(col, 0.25, 0.35, alpha)
-	MK.mesh(n, MK.loft(p["stations"], half), Vector3.ZERO, bm)
+	var stations: Array = fit["stations"] if fit.has("stations") else p["stations"]
+	MK.mesh(n, MK.loft(stations, half), Vector3.ZERO, bm)
 	var cp: Array = p.get("canopy", [])
 	if cp.size() == 5:
 		var sph := SphereMesh.new()
 		sph.radius = 1.0
 		sph.height = 2.0
 		sph.is_hemisphere = true
-		var mi := MK.mesh(n, sph, Vector3(cp[0], float(cp[2]) - 0.005, float(cp[1]) * half), MK.mat(Color("0d1b2a"), 0.6, 0.15, maxf(alpha, 0.85)))
+		var cy := float(cp[2]) - 0.005 + float(fit.get("canopy_dy", 0.0))
+		var mi := MK.mesh(n, sph, Vector3(cp[0], cy, float(cp[1]) * half), MK.mat(Color("0d1b2a"), 0.6, 0.15, maxf(alpha, 0.85)))
 		mi.scale = Vector3(float(cp[3]) * 0.95, float(cp[3]) * 0.55, float(cp[4]) * 0.45)
 	# fari e strisce
 	if alpha >= 1.0:
-		var front: Array = p["stations"][0]
+		var front: Array = stations[0]
 		for x in [-0.12, 0.12]:
 			MK.box(n, Vector3(0.06, 0.02, 0.02), Vector3(x * float(front[1]) / 0.3, float(front[2]) * 0.7, -half * 1.0 + 0.01), Color("fff59d"))

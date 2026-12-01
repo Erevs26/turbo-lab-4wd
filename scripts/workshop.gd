@@ -52,6 +52,11 @@ var viewport: SubViewport
 var camera: Camera3D
 var car_root: Node3D
 var body_btn: Button
+var preview_box: SubViewportContainer
+var preview_root: Node3D
+var preview_cam: Camera3D
+var preview_id := ""
+var preview_dist := 1.0
 
 # camera
 var yaw := 0.8
@@ -79,9 +84,14 @@ func _ready() -> void:
 		if a.begins_with("--analysis="):
 			analysis_mode = a.substr(11)
 			_set_tab("analisi")
-		if a == "--select-motor":
-			cur_cat = "motore"
-			_select_part("mo_torque")
+		if a.begins_with("--select="):
+			var sp := BL.part(a.substr(9))
+			if not sp.is_empty():
+				cur_cat = sp["cat"]
+				_fill_left()
+				_select_part(sp["id"])
+		if a.begins_with("--yaw="):
+			yaw = float(a.substr(6))
 
 
 # ================================================================ interfaccia
@@ -208,6 +218,7 @@ func _build_ui() -> void:
 	right.add_child(ip)
 	var iv := VBoxContainer.new()
 	ip.add_child(iv)
+	_build_preview(iv)
 	info_text = _rich(iv)
 	info_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	info_buttons = HBoxContainer.new()
@@ -689,9 +700,106 @@ func _update_guide() -> void:
 	wiring.queue_redraw()
 
 
+# ---------------------------------------------------------------- anteprima 3D del pezzo
+
+func _build_preview(parent: Control) -> void:
+	preview_box = SubViewportContainer.new()
+	preview_box.stretch = true
+	preview_box.custom_minimum_size = Vector2(0, 170)
+	preview_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(preview_box)
+	var vp := SubViewport.new()
+	vp.own_world_3d = true
+	vp.msaa_3d = Viewport.MSAA_4X
+	preview_box.add_child(vp)
+	var env_node := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color("1d2b3b")
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.75, 0.8, 0.88)
+	env.ambient_light_energy = 0.8
+	env_node.environment = env
+	vp.add_child(env_node)
+	var light := DirectionalLight3D.new()
+	light.rotation_degrees = Vector3(-50, 30, 0)
+	vp.add_child(light)
+	var fill := DirectionalLight3D.new()
+	fill.rotation_degrees = Vector3(-20, -150, 0)
+	fill.light_energy = 0.4
+	vp.add_child(fill)
+	preview_cam = Camera3D.new()
+	preview_cam.fov = 30
+	vp.add_child(preview_cam)
+	preview_root = Node3D.new()
+	vp.add_child(preview_root)
+	preview_box.visible = false
+
+
+func _set_preview(id: String) -> void:
+	preview_box.visible = id != ""
+	if id == preview_id:
+		return
+	preview_id = id
+	for c in preview_root.get_children():
+		c.queue_free()
+	if id == "":
+		return
+	var p := BL.part(id)
+	var n := Node3D.new()
+	preview_root.add_child(n)
+	match p["cat"]:
+		"telaio":
+			PM.chassis_model(n, p, 0.0)
+		"carrozzeria":
+			PM.body_model(n, p, 1.5, Game.body_color)
+		_:
+			PM.part_model(n, p, 1.0, Game.body_color)
+	# centra il pezzo e allontana la camera quanto basta per vederlo tutto
+	var box := _node_aabb(n, Transform3D.IDENTITY)
+	n.position = -box.get_center()
+	var radius := maxf(box.size.length() * 0.5, 0.05)
+	preview_dist = radius / tan(deg_to_rad(preview_cam.fov * 0.5)) * 0.8
+	preview_root.rotation = Vector3.ZERO
+
+
+func _node_aabb(node: Node3D, xf: Transform3D) -> AABB:
+	var out := AABB()
+	var first := true
+	for c in node.get_children():
+		if not c is Node3D:
+			continue
+		var cx: Transform3D = xf * (c as Node3D).transform
+		var b := AABB()
+		var ok := false
+		if c is MeshInstance3D and c.mesh != null and c.name != "shaft":
+			b = cx * c.mesh.get_aabb()
+			ok = true
+		var sub := _node_aabb(c, cx)
+		if sub.size != Vector3.ZERO:
+			b = b.merge(sub) if ok else sub
+			ok = true
+		if ok:
+			out = b if first else out.merge(b)
+			first = false
+	return out
+
+
+func _update_preview(delta: float) -> void:
+	if not preview_box.visible:
+		return
+	preview_root.rotate_y(delta * 0.6)
+	preview_cam.position = Vector3(0, preview_dist * 0.45, preview_dist * 0.9).normalized() * preview_dist
+	preview_cam.look_at(Vector3.ZERO)
+
+
 func _show_info() -> void:
 	_clear(info_buttons)
 	var s := ""
+	var pid := selected_part
+	if pid == "" and selected_mount != "":
+		pid = build["mounts"].get(selected_mount, "")
+	_set_preview(pid)
 	if selected_part != "":
 		var p := BL.part(selected_part)
 		s = _spec_bbcode(p)
@@ -711,6 +819,10 @@ func _show_info() -> void:
 		var md := BL.mounts_def(build)
 		var label: String = md[selected_mount]["label"] if md.has(selected_mount) else "Telaio"
 		s = "[color=#9fc3e8]%s[/color]\n" % label + _spec_bbcode(p)
+		if p.get("cat", "") == "carrozzeria":
+			var fr := float(BL.body_fit(build).get("area_ratio", 1.0))
+			if fr > 1.02:
+				s += "\n[color=#ffb347]La scocca si è alzata/allargata per coprire i pezzi sotto: sezione frontale +%d%%, quindi più resistenza all'aria. Pezzi più bassi o più stretti la fanno tornare snella.[/color]" % roundi((fr - 1.0) * 100.0)
 		var b := Button.new()
 		b.text = "Smonta"
 		b.pressed.connect(_unmount.bind(selected_mount))
@@ -836,6 +948,7 @@ func _update_camera() -> void:
 
 func _process(delta: float) -> void:
 	t += delta
+	_update_preview(delta)
 	if view3d.visible:
 		_update_camera()
 		overlay.queue_redraw()

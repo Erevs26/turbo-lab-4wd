@@ -180,6 +180,150 @@ static func world_pos(build: Dictionary, mount_id: String) -> Vector3:
 	return Vector3(p[0], deck_y(build) + float(p[1]), p[2])
 
 
+## Ingombro di un pezzo sotto la carrozzeria: (mezza larghezza, altezza, mezza lunghezza)
+## misurati dal suo aggancio. Vector3.ZERO = non conta (ruote, rullini, carrozzeria...).
+static func part_box(p: Dictionary) -> Vector3:
+	match p.get("cat", ""):
+		"motore":
+			return Vector3(0.13, 0.17, 0.1)
+		"ingranaggi":
+			return Vector3(0.21, 0.17, 0.1)
+		"batteria":
+			match p.get("cells", ""):
+				"aa":
+					return Vector3(0.15, 0.15, 0.26)
+				"pack_big":
+					return Vector3(0.13, 0.085, 0.3)
+				_:
+					return Vector3(0.13, 0.065, 0.25)
+		"interruttore":
+			return Vector3(0.06, 0.105, 0.04)
+		"scheda":
+			return Vector3(0.12, 0.085, 0.15)
+		"chip":
+			return Vector3(0.1, 0.045, 0.12)
+		"sensore":
+			return Vector3(0.06, 0.045, 0.05)
+		"smorzatore":
+			return Vector3(0.05, 0.075, 0.11)
+	return Vector3.ZERO
+
+
+## Sezione della carrozzeria a una certa z normalizzata (stessa interpolazione della mesh).
+static func _station_at(st: Array, zn: float) -> Array:
+	var k := 0
+	while k < st.size() - 2 and zn > float(st[k + 1][0]):
+		k += 1
+	var a: Array = st[k]
+	var b: Array = st[k + 1]
+	var t := clampf((zn - float(a[0])) / maxf(float(b[0]) - float(a[0]), 0.0001), 0.0, 1.0)
+	t = t * t * (3.0 - 2.0 * t)
+	return [zn, lerpf(a[1], b[1], t), lerpf(a[2], b[2], t), lerpf(a[3], b[3], t), lerpf(a[4], b[4], t)]
+
+
+static func _inside(hw: float, top: float, bot: float, ex: float, x: float, y: float) -> bool:
+	var mid := (top + bot) * 0.5
+	var hh := (top - bot) * 0.5
+	if hh <= 0.0 or hw <= 0.0:
+		return false
+	return pow(absf(x) / hw, ex) + pow(absf(y - mid) / hh, ex) <= 1.0
+
+
+## Adatta la carrozzeria montata ai pezzi che ci sono sotto: dove un pezzo sporge,
+## la scocca si alza o si allarga. Più si gonfia, più cresce la resistenza all'aria.
+## Restituisce {stations, area_ratio, canopy_dy, half} oppure {} senza carrozzeria.
+static func body_fit(build: Dictionary) -> Dictionary:
+	var body := mounted(build, "body")
+	var ch := chassis(build)
+	if body.is_empty() or ch.is_empty():
+		return {}
+	var half := float(ch["length"]) * 0.5 * 1.02
+	var md := mounts_def(build)
+	var boxes := []
+	for m in build["mounts"]:
+		if m == "chassis" or not md.has(m):
+			continue
+		var b := part_box(part(build["mounts"][m]))
+		if b == Vector3.ZERO:
+			continue
+		var pos: Array = md[m]["pos"]
+		boxes.append([absf(float(pos[0])) + b.x, float(pos[1]) + b.y, float(pos[1]), float(pos[2]) - b.z, float(pos[2]) + b.z])
+	var src: Array = body["stations"]
+	var z0: float = src[0][0]
+	var z1: float = src[src.size() - 1][0]
+	var n := 17
+	var dz := half * (z1 - z0) / (n - 1)
+	var base := []
+	var fit := []
+	for i in n:
+		var f := float(i) / (n - 1)
+		var s := _station_at(src, lerpf(z0, z1, f))
+		# fianchi che scendono a coprire il telaio, più chiusi verso muso e coda
+		var skirt := -0.07 * (1.0 - 0.6 * pow(absf(f * 2.0 - 1.0), 4.0))
+		s[3] = minf(float(s[3]), skirt)
+		base.append(s.duplicate())
+		var hw: float = s[1]
+		var top: float = s[2]
+		var ex: float = s[4]
+		var z := float(s[0]) * half
+		for bx in boxes:
+			if float(bx[4]) < z - dz or float(bx[3]) > z + dz:
+				continue
+			var x: float = float(bx[0]) + 0.012
+			hw = minf(maxf(hw, x / 0.9), 0.53)
+			var guard := 0
+			while guard < 120 and not (_inside(hw, top, s[3], ex, x, float(bx[1]) + 0.012) and _inside(hw, top, s[3], ex, x, maxf(float(bx[2]), 0.01))):
+				top += 0.005
+				guard += 1
+		s[1] = hw
+		s[2] = top
+		fit.append(s)
+	# raccordi morbidi: niente gobbe improvvise tra una sezione e l'altra
+	# (si smussano solo le aggiunte, così la forma originale resta riconoscibile)
+	var dt := []
+	var dw := []
+	for i in n:
+		dt.append(float(fit[i][2]) - float(base[i][2]))
+		dw.append(float(fit[i][1]) - float(base[i][1]))
+	for order in [range(1, n), range(n - 2, -1, -1)]:
+		for i in order:
+			var j: int = i - 1 if order[0] == 1 else i + 1
+			dt[i] = maxf(dt[i], dt[j] - 0.03)
+			dw[i] = maxf(dw[i], dw[j] - 0.04)
+	var raw_t := dt.duplicate()
+	var raw_w := dw.duplicate()
+	for _k in 2:
+		var bt := dt.duplicate()
+		var bw := dw.duplicate()
+		for i in range(1, n - 1):
+			bt[i] = dt[i - 1] * 0.25 + dt[i] * 0.5 + dt[i + 1] * 0.25
+			bw[i] = dw[i - 1] * 0.25 + dw[i] * 0.5 + dw[i + 1] * 0.25
+		dt = bt
+		dw = bw
+	for i in n:
+		fit[i][2] = float(base[i][2]) + maxf(dt[i], raw_t[i])
+		fit[i][1] = minf(float(base[i][1]) + maxf(dw[i], raw_w[i]), 0.53)
+	var a0 := 0.0
+	var a1 := 0.0
+	for i in n:
+		a0 = maxf(a0, float(base[i][1]) * (float(base[i][2]) - float(base[i][3])))
+		a1 = maxf(a1, float(fit[i][1]) * (float(fit[i][2]) - float(fit[i][3])))
+	var cdy := 0.0
+	var cp: Array = body.get("canopy", [])
+	if cp.size() == 5:
+		cdy = float(_station_at(fit, float(cp[1]))[2]) - float(_station_at(base, float(cp[1]))[2])
+	return {"stations": fit, "area_ratio": a1 / maxf(a0, 0.0001), "canopy_dy": cdy, "half": half}
+
+
+## Altezza della scocca adattata in un punto z reale (per appoggiare l'alettone).
+static func body_top_at(fit: Dictionary, z: float) -> float:
+	if fit.is_empty():
+		return 0.0
+	var st: Array = fit["stations"]
+	var zn := clampf(z / float(fit["half"]), float(st[0][0]), float(st[st.size() - 1][0]))
+	return float(_station_at(st, zn)[2])
+
+
 ## Altezza del centro di massa di un pezzo rispetto al suo aggancio.
 static func _part_cy(p: Dictionary) -> float:
 	match p.get("cat", ""):
@@ -484,10 +628,15 @@ static func compute(build: Dictionary, circuit = null) -> Dictionary:
 	var rpm0 := kv * V * ps
 	var drag_cd := 0.4
 	var downforce := 0.0
+	var fit_ratio := 1.0
 	var body := mounted(build, "body")
 	if not body.is_empty():
 		drag_cd = body["cd"]
 		downforce += float(body["df"])
+		# scocca gonfiata per coprire pezzi alti o larghi: più sezione frontale
+		var bf := body_fit(build)
+		fit_ratio = float(bf.get("area_ratio", 1.0))
+		drag_cd *= 1.0 + (fit_ratio - 1.0) * 0.8
 	var wing := mounted(build, "wing")
 	if not wing.is_empty():
 		drag_cd += float(wing["cd"])
@@ -564,7 +713,7 @@ static func compute(build: Dictionary, circuit = null) -> Dictionary:
 		"stats": stats, "weight": mass, "draw": 1.0, "style": _style_of(stats),
 		"cog": cog, "rear_frac": rear_frac,
 		"v_top": v_top, "accel": accel, "rpm0": rpm0, "volt": V, "current": i_run,
-		"run_time": run_time, "drag": drag_cd, "downforce": downforce, "ratio": ratio,
+		"run_time": run_time, "drag": drag_cd, "downforce": downforce, "ratio": ratio, "fit_ratio": fit_ratio,
 		"r_wheel": r_rear, "torque0": kt * V * ps, "eff": eff,
 	}
 

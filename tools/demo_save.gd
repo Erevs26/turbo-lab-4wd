@@ -1,12 +1,19 @@
 extends SceneTree
 ## Scrive un salvataggio dimostrativo (macchina completa o a metà) per provare l'officina.
-## Uso: godot --headless -s res://tools/demo_save.gd -- full|half|clear
+## Uso: godot --headless -s res://tools/demo_save.gd -- full|half|clear [body=bo_drop] [motor=mo_turbo]
 const BL = preload("res://scripts/build_logic.gd")
 
 func _init() -> void:
 	var mode := "half"
+	var body := "bo_wedge"
+	var motor := "mo_base"
 	for a in OS.get_cmdline_user_args():
-		mode = a
+		if a.begins_with("body="):
+			body = a.substr(5)
+		elif a.begins_with("motor="):
+			motor = a.substr(6)
+		elif not a.begins_with("--"):
+			mode = a
 	if mode == "clear":
 		DirAccess.remove_absolute(ProjectSettings.globalize_path("user://save_v2.json"))
 		quit()
@@ -15,7 +22,7 @@ func _init() -> void:
 	BL.do_mount(b, "chassis", "ch_t1")
 	var parts := [["gear", "gr_42"], ["batt_center", "ba_aa_alk"], ["switch", "sw_slide"], ["esc", "es_3a"], ["chip", "cp_8bit"]]
 	if mode == "full":
-		parts += [["motor", "mo_base"], ["body", "bo_wedge"], ["wing", "wi_big"], ["sensor_front", "se_ir"], ["damper_l", "da_light"], ["damper_r", "da_light"]]
+		parts += [["motor", motor], ["body", body], ["wing", "wi_big"], ["sensor_front", "se_ir"], ["damper_l", "da_light"], ["damper_r", "da_light"]]
 	for pair in parts:
 		BL.do_mount(b, pair[0], pair[1])
 	for w in ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"]:
@@ -24,6 +31,11 @@ func _init() -> void:
 		BL.do_mount(b, r, "ro_bearing")
 	if mode == "full":
 		b["wires"] = [["batt_center.p", "switch.a"], ["switch.b", "esc.vin"], ["batt_center.n", "esc.gnd"], ["esc.mp", "motor.mn"], ["esc.mn", "motor.mp"], ["chip.vcc", "esc.v5"], ["chip.gnd", "esc.gnd"]]
+		var bf := BL.body_fit(b)
+		print("fit ", body, " area x", bf.get("area_ratio", 1.0), " cd ", BL.compute(b)["drag"])
+		if "--verbose" in OS.get_cmdline_user_args():
+			for s in bf["stations"]:
+				print("   %.2f hw %.2f top %.2f bot %.2f" % [s[0], s[1], s[2], s[3]])
 	var f := FileAccess.open("user://save_v2.json", FileAccess.WRITE)
 	f.store_string(JSON.stringify({"build": b, "color": "1e88e5", "level": "apprendista", "tutorial_done": false}))
 	quit()
