@@ -10,6 +10,7 @@ const Tracks = preload("res://scripts/tracks.gd")
 const Music = preload("res://scripts/music.gd")
 const Mechanic = preload("res://scripts/mechanic.gd")
 const MechBuddy = preload("res://scripts/mech_buddy.gd")
+const Modes = preload("res://scripts/modes.gd")
 
 const LAPS := 3
 const REWARDS := [300, 200, 120, 60]
@@ -30,6 +31,7 @@ var track_def: Dictionary = {}
 var music: Node
 var risk_s := 0.0
 var fake_risk := -1.0  # solo per le foto di prova: -- --fake-risk=0.9
+var mode_msg := ""
 
 # effetti a schermo: bordo giallo/rosso di pericolo e linee di velocità
 var fx_rect: ColorRect
@@ -255,6 +257,7 @@ func _end_race() -> void:
 	var reward: int = REWARDS[place]
 	if not autoplay:
 		Game.add_credits(reward)
+		mode_msg = Modes.record(rank.map(func(c): return c.car_name), place + 1)
 	if autoplay:
 		for k in rank.size():
 			var c = rank[k]
@@ -462,11 +465,24 @@ func _show_results(rank: Array, reward: int) -> void:
 	ml.add_theme_font_size_override("font_size", 18)
 	ml.add_theme_color_override("font_color", Color("cfe3ff"))
 	mh.add_child(ml)
+	if mode_msg != "":
+		var mm := Label.new()
+		mm.text = mode_msg
+		mm.add_theme_font_size_override("font_size", 24)
+		mm.add_theme_color_override("font_color", Color("ffd23f"))
+		mm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(mm)
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 16)
 	h.alignment = BoxContainer.ALIGNMENT_CENTER
 	v.add_child(h)
-	for pair in [["GARAGE", "res://scenes/garage.tscn"], ["ALTRA PISTA", "res://scenes/track_select.tscn"], ["RIGIOCA", "res://scenes/race.tscn"]]:
+	var choices := [["GARAGE", "res://scenes/garage.tscn"], ["ALTRA PISTA", "res://scenes/track_select.tscn"], ["RIGIOCA", "res://scenes/race.tscn"]]
+	match Game.mode:
+		"story":
+			choices = [["GARAGE", "res://scenes/garage.tscn"], ["RIPROVA", "res://scenes/race.tscn"], ["STORIA ►", "res://scenes/story.tscn"]]
+		"cup":
+			choices = [["CLASSIFICA COPPA ►", "res://scenes/cup.tscn"]]
+	for pair in choices:
 		var b := Button.new()
 		b.text = pair[0]
 		b.custom_minimum_size = Vector2(190, 56)

@@ -13,6 +13,7 @@ extends RefCounted
 ##   boxes [[x0, x1, z0, z1, y_top]] ingombri dei pezzi.
 
 const MK = preload("res://scripts/mesh_kit.gd")
+const Look = preload("res://scripts/look.gd")
 
 const NX := 40
 const NZ := 72
@@ -123,7 +124,7 @@ static func frontal_area(p: Dictionary, ctx: Dictionary, comps: bool) -> float:
 
 # ---------------------------------------------------------------- mesh
 
-static func build(n: Node3D, p: Dictionary, ctx: Dictionary, col: Color, alpha := 1.0) -> void:
+static func build(n: Node3D, p: Dictionary, ctx: Dictionary, col: Color, alpha := 1.0, finish := "lucido") -> void:
 	var half: float = ctx["half"]
 	var grid := []
 	for i in NZ + 1:
@@ -171,19 +172,13 @@ static func build(n: Node3D, p: Dictionary, ctx: Dictionary, col: Color, alpha :
 			var a: Vector3 = grid[ii][j]
 			var b: Vector3 = grid[ii][j + 1]
 			if ii == 0:
-				_quad(st, b, a, Vector3(a.x, y0, a.z), Vector3(b.x, y0, b.z), nz, nz, nz, nz, side_col)
-			else:
 				_quad(st, a, b, Vector3(b.x, y0, b.z), Vector3(a.x, y0, a.z), nz, nz, nz, nz, side_col)
-	var m := StandardMaterial3D.new()
-	m.vertex_color_use_as_albedo = true
-	m.vertex_color_is_srgb = true
-	m.metallic = 0.2
-	m.roughness = 0.32
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	if alpha < 1.0:
-		m.albedo_color = Color(1, 1, 1, alpha)
-		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	MK.mesh(n, st.commit(), Vector3.ZERO, m)
+			else:
+				_quad(st, b, a, Vector3(a.x, y0, a.z), Vector3(b.x, y0, b.z), nz, nz, nz, nz, side_col)
+	var shell := MK.mesh(n, st.commit(), Vector3.ZERO, Look.paint_material(finish, alpha))
+	shell.name = "shell"
+	# solo la scocca riceve gli adesivi della livrea
+	shell.layers = 1 | (1 << (Look.BODY_LAYER - 1))
 	if alpha < 1.0:
 		return
 	# abitacolo
@@ -196,7 +191,7 @@ static func build(n: Node3D, p: Dictionary, ctx: Dictionary, col: Color, alpha :
 		sph.is_hemisphere = true
 		sph.radial_segments = 32
 		sph.rings = 12
-		var mi := MK.mesh(n, sph, Vector3(0, height(p, ctx, 0.0, cz) - 0.012, cz), MK.mat(Color("101c2a"), 0.7, 0.12))
+		var mi := MK.mesh(n, sph, Vector3(0, height(p, ctx, 0.0, cz) - 0.012, cz), _glass())
 		mi.scale = Vector3(float(cp[2]), float(cp[3]), float(cp[1]) * half)
 	# decorazioni: strisce, prese d'aria, fari
 	for d in p.get("decals", []):
@@ -259,3 +254,19 @@ static func _quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector
 		st.set_color(col)
 		st.set_normal(v[1])
 		st.add_vertex(v[0])
+
+
+static var _glass_mat: StandardMaterial3D
+
+static func _glass() -> StandardMaterial3D:
+	if _glass_mat == null:
+		_glass_mat = StandardMaterial3D.new()
+		_glass_mat.albedo_color = Color(0.07, 0.11, 0.17)
+		_glass_mat.metallic = 0.55
+		_glass_mat.roughness = 0.03
+		_glass_mat.clearcoat_enabled = true
+		_glass_mat.clearcoat = 1.0
+		_glass_mat.clearcoat_roughness = 0.0
+		_glass_mat.rim_enabled = true
+		_glass_mat.rim = 0.3
+	return _glass_mat

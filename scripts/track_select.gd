@@ -128,6 +128,8 @@ func _start() -> void:
 	if not Game.car_ready():
 		get_tree().change_scene_to_file("res://scenes/garage.tscn")
 		return
+	Game.mode = "free"
+	Game.mode_data = {}
 	Game.race_track = Tracks.pick(Game.track_choice)
 	get_tree().change_scene_to_file("res://scenes/race.tscn")
 

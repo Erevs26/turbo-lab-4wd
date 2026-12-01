@@ -34,7 +34,12 @@ var tutorial_done := false
 var bench_done := false
 var skipped_steps: Array = []
 var credits := 0
-var slots: Array = []        # 3 macchine: {"build", "color"}
+var slots: Array = []        # 3 macchine: {"build", "color", "finish", "livery"}
+var body_finish := "lucido"
+var livery: Array = []       # adesivi della macchina in uso (vedi look.gd)
+var story_done := 0          # capitoli della Storia completati
+var mode := "free"           # "free" amichevole, "story", "cup" torneo
+var mode_data := {}          # stato della modalità (capitolo, gare del torneo, punti)
 var active_slot := 0
 var track_choice := "random"  # id della pista o "random"
 var race_track := ""          # pista della gara in corso
@@ -51,6 +56,24 @@ var _light_theme: Theme
 func _ready() -> void:
 	_setup_input()
 	load_game()
+	# Foto di prova: -- --shot=C:/percorso/foto.png [--shot-delay=3]
+	var shot := ""
+	var delay := 2.0
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--shot="):
+			shot = a.substr(7)
+		elif a.begins_with("--shot-delay="):
+			delay = float(a.substr(13))
+	if shot != "":
+		_take_shot.call_deferred(shot, delay)
+
+
+func _take_shot(path: String, delay: float) -> void:
+	await get_tree().create_timer(delay).timeout
+	await RenderingServer.frame_post_draw
+	get_viewport().get_texture().get_image().save_png(path)
+	print("foto salvata: ", path)
+	get_tree().quit()
 
 
 func load_game() -> void:
@@ -73,6 +96,9 @@ func load_game() -> void:
 			if typeof(b) == TYPE_DICTIONARY and b.has("mounts"):
 				slots[i]["build"] = {"mounts": b["mounts"], "wires": b.get("wires", [])}
 			slots[i]["color"] = str(s.get("color", slots[i]["color"]))
+			slots[i]["finish"] = str(s.get("finish", "lucido"))
+			var lv = s.get("livery", [])
+			slots[i]["livery"] = lv if typeof(lv) == TYPE_ARRAY else []
 		active_slot = clampi(int(data.get("active_slot", 0)), 0, SLOT_COUNT - 1)
 	else:
 		# salvataggio vecchio con una sola macchina: diventa la macchina 1
@@ -83,9 +109,9 @@ func load_game() -> void:
 		active_slot = 0
 	for s2 in slots:
 		BL.auto_wire(s2["build"])
-	build = slots[active_slot]["build"]
-	body_color = Color.html(slots[active_slot]["color"])
+	_load_active()
 	level = str(data.get("level", "apprendista"))
+	story_done = int(data.get("story_done", 0))
 	tutorial_done = bool(data.get("tutorial_done", false))
 	bench_done = bool(data.get("bench_done", false))
 	skipped_steps = data.get("skipped", [])
@@ -98,10 +124,17 @@ func _init_slots() -> void:
 	slots.clear()
 	var defaults := ["ff8a1f", "1e88e5", "2ecc71"]
 	for i in SLOT_COUNT:
-		slots.append({"build": BL.new_build(), "color": defaults[i]})
+		slots.append({"build": BL.new_build(), "color": defaults[i], "finish": "lucido", "livery": []})
 	active_slot = 0
-	build = slots[0]["build"]
-	body_color = Color.html(slots[0]["color"])
+	_load_active()
+
+
+func _load_active() -> void:
+	var s: Dictionary = slots[active_slot]
+	build = s["build"]
+	body_color = Color.html(s["color"])
+	body_finish = str(s.get("finish", "lucido"))
+	livery = s.get("livery", [])
 
 
 func _sync_active() -> void:
@@ -109,6 +142,8 @@ func _sync_active() -> void:
 		_init_slots()
 	slots[active_slot]["build"] = build
 	slots[active_slot]["color"] = body_color.to_html(false)
+	slots[active_slot]["finish"] = body_finish
+	slots[active_slot]["livery"] = livery
 
 
 func save_game() -> void:
@@ -120,6 +155,7 @@ func save_game() -> void:
 		"slots": slots, "active_slot": active_slot, "level": level,
 		"tutorial_done": tutorial_done, "bench_done": bench_done,
 		"skipped": skipped_steps, "credits": credits, "track": track_choice, "music": music_on,
+		"story_done": story_done,
 	}))
 
 
@@ -129,8 +165,7 @@ func select_slot(i: int) -> void:
 	active_slot = clampi(i, 0, SLOT_COUNT - 1)
 	for s2 in slots:
 		BL.auto_wire(s2["build"])
-	build = slots[active_slot]["build"]
-	body_color = Color.html(slots[active_slot]["color"])
+	_load_active()
 	save_game()
 
 
@@ -146,6 +181,16 @@ func reset_slot(i: int) -> void:
 func slot_build(i: int) -> Dictionary:
 	_sync_active()
 	return slots[i]["build"]
+
+
+## Aspetto della macchina in uso (finitura e adesivi) per PM.build_car.
+func car_look() -> Dictionary:
+	return {"finish": body_finish, "livery": livery}
+
+
+func slot_look(i: int) -> Dictionary:
+	_sync_active()
+	return {"finish": str(slots[i].get("finish", "lucido")), "livery": slots[i].get("livery", [])}
 
 
 func slot_color(i: int) -> Color:
