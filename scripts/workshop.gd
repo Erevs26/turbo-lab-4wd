@@ -1148,7 +1148,7 @@ func _rebuild_car() -> void:
 		alpha = 0.3 if body_view == 0 else 1.0
 		body_btn.text = ["Carrozzeria: trasparente", "Carrozzeria: nascosta", "Carrozzeria: piena"][body_view]
 	body_btn.visible = tab == "montaggio"
-	PM.build_car(car_root, build, Game.body_color, show_body, alpha)
+	PM.build_car(car_root, build, Game.body_color, show_body, alpha, Game.car_look() if alpha >= 1.0 else {})
 
 
 func _update_camera() -> void:

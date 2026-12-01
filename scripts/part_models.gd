@@ -4,26 +4,43 @@ extends RefCounted
 const MK = preload("res://scripts/mesh_kit.gd")
 const BL = preload("res://scripts/build_logic.gd")
 const BS = preload("res://scripts/body_shape.gd")
+const Look = preload("res://scripts/look.gd")
 
 const COPPER := Color("c8873a")
 const GOLD := Color("d4af37")
 const SILVER := Color("c7ccd1")
 const BLACK := Color("161616")
+const INSIDE := ["motore", "ingranaggi", "batteria", "interruttore", "scheda", "chip", "sensore"]
 
 
 ## Costruisce tutta la macchina. Ogni pezzo è un Node3D chiamato come il suo aggancio.
-static func build_car(root: Node3D, build: Dictionary, body_col: Color, show_body := true, body_alpha := 1.0) -> void:
+## I pezzi con un modello realistico in res://models (generati con Blender) usano quello,
+## gli altri il modello costruito dal codice.
+## look: {"finish": "lucido", "livery": [...], "lights": true}
+static func build_car(root: Node3D, build: Dictionary, body_col: Color, show_body := true, body_alpha := 1.0, look := {}) -> void:
 	for c in root.get_children():
+		root.remove_child(c)
 		c.queue_free()
 	var ch := BL.chassis(build)
 	if ch.is_empty():
 		return
 	var deck := BL.deck_y(build)
+	var length := float(ch["length"])
 	var cn := Node3D.new()
 	cn.name = "chassis"
 	root.add_child(cn)
-	chassis_model(cn, ch, deck)
+	var chm := _model("chassis", ch["id"])
+	if chm:
+		chm.position.y = deck
+		_skin(chm, {"chassis": _std(Color(ch["color"]), 0.0, 0.5)})
+		cn.add_child(chm)
+	else:
+		chassis_model(cn, ch, deck)
 	var fit := BL.body_fit(build)
+	var finish := str(look.get("finish", "lucido"))
+	var body_id := str(build["mounts"].get("body", ""))
+	# sotto una carrozzeria vera e piena i pezzi interni non si vedono: non si disegnano
+	var hide_inside := show_body and body_alpha >= 1.0 and body_id != "" and ResourceLoader.exists("res://models/bodies/%s.glb" % body_id)
 	for m in build["mounts"]:
 		if m == "chassis":
 			continue
@@ -31,6 +48,8 @@ static func build_car(root: Node3D, build: Dictionary, body_col: Color, show_bod
 		if p.is_empty():
 			continue
 		if (p["cat"] == "carrozzeria" or p["cat"] == "alettone") and not show_body:
+			continue
+		if hide_inside and p["cat"] in INSIDE:
 			continue
 		var n := Node3D.new()
 		n.name = m
@@ -40,13 +59,221 @@ static func build_car(root: Node3D, build: Dictionary, body_col: Color, show_bod
 		match p["cat"]:
 			"carrozzeria":
 				n.position.y = deck
-				body_model(n, p, float(ch["length"]), body_col, body_alpha, fit)
+				var bm := _model("bodies", p["id"])
+				if bm:
+					bm.scale = Vector3(1, 1, length / 1.5)
+					_paint_model(bm, body_col, body_alpha, finish)
+					n.add_child(bm)
+				else:
+					body_model(n, p, length, body_col, body_alpha, fit, finish)
+				if body_alpha >= 1.0:
+					_body_details(root, n, p, fit, length, look.get("lights", true), bm)
 			"alettone":
-				# appoggiato sulla coda, anche se la scocca si è alzata
-				n.position.y = maxf(n.position.y, deck + BL.body_top_at(fit, n.position.z) + 0.03)
-				part_model(n, p, side, body_col)
+				var wm := _model("wings", p["id"])
+				if wm and _tail_height(body_id, n.position.z, length) > 0.0:
+					n.position.y = deck + _tail_height(body_id, n.position.z, length) + 0.02
+					_skin(wm, {"paint_dark": _std(body_col.darkened(0.35), 0.2, 0.3, true)})
+					n.add_child(wm)
+				else:
+					# appoggiato sulla coda, anche se la scocca si è alzata
+					n.position.y = maxf(n.position.y, deck + BL.body_top_at(fit, n.position.z) + 0.03)
+					part_model(n, p, side, body_col)
+			"gomme":
+				# la ruota gira attorno al suo asse: tutto dentro un nodo "spin"
+				var spin := Node3D.new()
+				spin.name = "spin"
+				n.add_child(spin)
+				var tm := _model("tires", p["id"])
+				if tm:
+					if side > 0.0:
+						tm.scale = Vector3(-1, 1, 1)
+					_skin(tm, {"rim": _std(Color(p.get("rim", "e0e0e0")), 0.6, 0.3)})
+					spin.add_child(tm)
+				else:
+					part_model(spin, p, side, body_col)
+			"rullini":
+				var rm := _model("rollers", p["id"])
+				if rm:
+					_skin(rm, {})
+					n.add_child(rm)
+				else:
+					part_model(n, p, side, body_col)
 			_:
 				part_model(n, p, side, body_col)
+	if show_body and body_alpha >= 1.0 and look.has("livery"):
+		Look.apply_livery(root, look["livery"])
+
+
+# ---------------------------------------------------------------- modelli da Blender
+
+static var _scenes := {}
+static var _meta := {}
+static var _mats := {}
+
+
+## Istanza del modello res://models/<kind>/<id>.glb, o null se non c'è.
+static func _model(kind: String, id: String) -> Node3D:
+	var key := kind + "/" + id
+	if not _scenes.has(key):
+		var path := "res://models/%s/%s.glb" % [kind, id]
+		_scenes[key] = load(path) if ResourceLoader.exists(path) else null
+	var ps: PackedScene = _scenes[key]
+	return ps.instantiate() as Node3D if ps else null
+
+
+## Altezza della coda della carrozzeria (per l'alettone), dal file meta.json di Blender.
+static func _tail_height(body_id: String, z: float, length: float) -> float:
+	if _meta.is_empty():
+		var f := FileAccess.open("res://models/bodies/meta.json", FileAccess.READ)
+		if f:
+			var d = JSON.parse_string(f.get_as_text())
+			_meta = d if typeof(d) == TYPE_DICTIONARY else {"_": {}}
+		else:
+			_meta = {"_": {}}
+	if not _meta.has(body_id):
+		return -1.0
+	var tails: Dictionary = _meta[body_id]["tail"]
+	var zn := z / (0.735 * length / 1.5)
+	var best := -1.0
+	var bd := 1e9
+	for k in tails:
+		if absf(float(k) - zn) < bd:
+			bd = absf(float(k) - zn)
+			best = float(tails[k])
+	return best
+
+
+## Materiale standard che usa le ombre "cotte" nei colori dei vertici.
+static func _std(col: Color, metal := 0.0, rough := 0.5, coat := false, emit := 0.0) -> StandardMaterial3D:
+	var key := "%s_%.2f_%.2f_%s_%.1f" % [col.to_html(), metal, rough, coat, emit]
+	if _mats.has(key):
+		return _mats[key]
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col
+	m.vertex_color_use_as_albedo = true
+	m.vertex_color_is_srgb = true
+	m.metallic = metal
+	m.roughness = rough
+	if coat:
+		m.clearcoat_enabled = true
+		m.clearcoat = 0.8
+		m.clearcoat_roughness = 0.08
+	if emit > 0.0:
+		m.emission_enabled = true
+		m.emission = col
+		m.emission_energy_multiplier = emit
+	_mats[key] = m
+	return m
+
+
+static func _default_mats() -> Dictionary:
+	return {
+		"trim": _std(Color("0b0b0d"), 0.0, 0.55),
+		"chrome": _std(Color("d9dce0"), 1.0, 0.12),
+		"bearing": _std(Color("9fa5ab"), 0.9, 0.25),
+		"rubber": _std(Color("121212"), 0.0, 0.85),
+		"sponge": _std(Color("c9561a"), 0.0, 0.95),
+		"rim": _std(Color("e0e0e0"), 0.6, 0.3),
+		"chassis": _std(Color("222222"), 0.0, 0.5),
+		"frp": _std(Color("17181b"), 0.2, 0.35, true),
+		"plastic_white": _std(Color("ecebe6"), 0.0, 0.45),
+		"plastic_blue": _std(Color("1e55c8"), 0.0, 0.4),
+		"paint_dark": _std(Color("444444"), 0.2, 0.3, true),
+	}
+
+
+## Sostituisce i materiali del modello per nome (quelli in "over" hanno la precedenza).
+static func _skin(node: Node, over: Dictionary) -> void:
+	var defs := _default_mats()
+	for k in over:
+		defs[k] = over[k]
+	for mi in node.find_children("*", "MeshInstance3D", true, false):
+		var mesh: Mesh = (mi as MeshInstance3D).mesh
+		for i in mesh.get_surface_count():
+			var sm := mesh.surface_get_material(i)
+			var nm := sm.resource_name if sm else ""
+			nm = nm.get_slice(".", 0)
+			if defs.has(nm):
+				(mi as MeshInstance3D).set_surface_override_material(i, defs[nm])
+
+
+## Vernice della carrozzeria: colore scelto, finitura, vetri, fari e fanali.
+static func _paint_model(node: Node3D, col: Color, alpha: float, finish: String) -> void:
+	var paint := Look.paint_material(finish, alpha)
+	paint.albedo_color = Color(col, alpha)
+	var over := {"paint": paint, "glass": BS._glass(),
+		"light_head": _std(Color("fff8ea"), 0.0, 0.1, false, 1.5),
+		"light_tail": StandardMaterial3D.new()}
+	var tail: StandardMaterial3D = over["light_tail"]
+	tail.albedo_color = Color("7a0d0d")
+	tail.vertex_color_use_as_albedo = true
+	tail.emission_enabled = true
+	tail.emission = Color("ff1a1a")
+	tail.emission_energy_multiplier = 0.8
+	over["light_head"] = _std(Color("fff8ea"), 0.0, 0.1, false, 1.5).duplicate()
+	_skin(node, over)
+	node.set_meta("tail_mat", tail)
+	node.set_meta("head_mat", over["light_head"])
+	if alpha < 1.0:
+		for mi in node.find_children("*", "MeshInstance3D", true, false):
+			var mesh: Mesh = (mi as MeshInstance3D).mesh
+			for i in mesh.get_surface_count():
+				var m := (mi as MeshInstance3D).get_active_material(i)
+				if m is StandardMaterial3D and m != paint:
+					var t := (m as StandardMaterial3D).duplicate() as StandardMaterial3D
+					t.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+					t.albedo_color.a = alpha
+					(mi as MeshInstance3D).set_surface_override_material(i, t)
+	var shell := node.find_child("shell", true, false) as MeshInstance3D
+	if shell:
+		shell.layers = 1 | (1 << (Look.BODY_LAYER - 1))
+
+
+## Fanali, luci di stop e scarichi del turbo sulla coda della scocca.
+## Con un modello di Blender i fari ci sono già: si prendono i suoi materiali.
+static func _body_details(root: Node3D, n: Node3D, p: Dictionary, fit: Dictionary, length: float, lights: bool, model: Node3D = null) -> void:
+	var ctx: Dictionary = fit["ctx"] if fit.has("ctx") else BS.default_ctx(length)
+	var half: float = ctx["half"]
+	var deck := n.position.y
+	var fx := Node3D.new()
+	fx.name = "fx"
+	root.add_child(fx)
+	var head: StandardMaterial3D
+	var tail: StandardMaterial3D
+	if model:
+		head = model.get_meta("head_mat")
+		tail = model.get_meta("tail_mat")
+		head.emission_energy_multiplier = 2.5 if lights else 0.6
+	else:
+		var zf := -half + 0.05
+		var zr := half - 0.04
+		var wf := BS.width(p, ctx, zf)
+		var wr := BS.width(p, ctx, zr)
+		head = StandardMaterial3D.new()
+		head.albedo_color = Color("fffaf0")
+		head.emission_enabled = true
+		head.emission = Color("fff3d6")
+		head.emission_energy_multiplier = 2.5 if lights else 0.4
+		tail = StandardMaterial3D.new()
+		tail.albedo_color = Color("7a0d0d")
+		tail.emission_enabled = true
+		tail.emission = Color("ff1a1a")
+		tail.emission_energy_multiplier = 0.8
+		for sx in [-1.0, 1.0]:
+			var xh: float = sx * wf * 0.62
+			var h := MK.box(fx, Vector3(0.1, 0.035, 0.03), Vector3(xh, deck + BS.height(p, ctx, xh, zf) - 0.02, zf - 0.012), Color.WHITE)
+			h.material_override = head
+			var xt: float = sx * wr * 0.6
+			var tl := MK.box(fx, Vector3(0.12, 0.035, 0.025), Vector3(xt, deck + BS.height(p, ctx, xt, zr) - 0.03, zr + 0.012), Color.WHITE)
+			tl.material_override = tail
+	for sx in [-1.0, 1.0]:
+		# terminale del turbo cromato sotto la coda
+		var ex := MK.cyl(fx, 0.016, 0.05, Vector3(sx * 0.12, deck + 0.045, half + 0.01), SILVER, Vector3(90, 0, 0), 1.0, 14)
+		ex.name = "exhaust_%s" % ("l" if sx < 0 else "r")
+	fx.set_meta("tail_mat", tail)
+	fx.set_meta("head_mat", head)
+	fx.set_meta("exhaust_z", half + 0.04)
+	fx.set_meta("exhaust_y", deck + 0.045)
 
 
 static func chassis_model(n: Node3D, ch: Dictionary, deck: float) -> void:
@@ -83,8 +310,21 @@ static func part_model(n: Node3D, p: Dictionary, side: float, body_col: Color) -
 			tor.ring_segments = 12
 			var ti := MK.mesh(n, tor, Vector3(side * 0.02, 0, 0), MK.mat(col, 0.0, 0.9), Vector3(0, 0, 90))
 			ti.scale = Vector3(1, w / (r * 0.55), 1)
-			MK.cyl(n, r * 0.5, w * 0.9, Vector3(side * 0.02, 0, 0), Color(p.get("rim", "e0e0e0")), Vector3(0, 0, 90), 0.5)
-			MK.cyl(n, r * 0.2, w * 1.05, Vector3(side * 0.02, 0, 0), SILVER, Vector3(0, 0, 90), 0.8, 12)
+			# battistrada: tasselli in rilievo (si vede la ruota girare)
+			var tread := Color(p.get("color", "1c1c1c")).darkened(0.25)
+			for k in 18:
+				var a := TAU * k / 18.0
+				var lug := MK.box(n, Vector3(w * 0.85, 0.006, r * 0.2), Vector3(side * 0.02, cos(a) * r * 0.975, sin(a) * r * 0.975), tread)
+				lug.rotation.x = a
+			# cerchio con razze
+			var rim_col := Color(p.get("rim", "e0e0e0"))
+			MK.cyl(n, r * 0.56, w * 0.7, Vector3(side * 0.02, 0, 0), rim_col.darkened(0.55), Vector3(0, 0, 90), 0.3)
+			MK.cyl(n, r * 0.5, 0.01, Vector3(side * (0.02 + w * 0.36), 0, 0), rim_col.darkened(0.2), Vector3(0, 0, 90), 0.6)
+			for k in 5:
+				var a := TAU * k / 5.0
+				var sp := MK.box(n, Vector3(0.012, r * 0.42, r * 0.11), Vector3(side * (0.026 + w * 0.36), cos(a) * r * 0.24, sin(a) * r * 0.24), rim_col, 0.7)
+				sp.rotation.x = a
+			MK.cyl(n, r * 0.16, w * 1.05, Vector3(side * 0.02, 0, 0), SILVER, Vector3(0, 0, 90), 0.9, 12)
 		"rullini":
 			var s := float(p["size"])
 			MK.box(n, Vector3(0.14, 0.015, 0.05), Vector3(-side * 0.06, 0.0, 0), Color("444444"))
@@ -247,6 +487,6 @@ static func _pcb(n: Node3D, size: Vector3, col: Color) -> void:
 			MK.cyl(n, 0.008, size.y * 1.1, Vector3(x, size.y * 0.5, z), GOLD, Vector3.ZERO, 0.8, 8)
 
 
-static func body_model(n: Node3D, p: Dictionary, length: float, col: Color, alpha := 1.0, fit := {}) -> void:
+static func body_model(n: Node3D, p: Dictionary, length: float, col: Color, alpha := 1.0, fit := {}, finish := "lucido") -> void:
 	var ctx: Dictionary = fit["ctx"] if fit.has("ctx") else BS.default_ctx(length)
-	BS.build(n, p, ctx, col, alpha)
+	BS.build(n, p, ctx, col, alpha, finish)

@@ -12,6 +12,19 @@ Ogni modifica caricata sul ramo `main` crea in automatico l'APK su GitHub (sched
 
 Apri `project.godot` con Godot 4.7 e premi F5.
 
+La grafica usa il renderer Forward+ sul PC e Mobile sul telefono (ombre morbide, occlusione ambientale, riflessi, bagliori).
+Foto di prova di una scena: `godot --path . res://scenes/garage.tscn -- --shot=C:/foto.png --shot-delay=4` (nel garage anche `--station=paint` o `--station=tires`).
+
+## Modelli 3D delle macchine (Blender)
+
+Carrozzerie, telai, ruote, rullini e alettoni sono modelli realistici in `models/` (file `.glb`), generati da Blender 4.5 con uno script. Anche le attrezzature del garage (`models/garage/`: ponte, cabina di verniciatura, smontagomme, equilibratrice, compressore, cric, banco, cassettiera, scaffali...) vengono da lì, in scala reale rispetto alla macchina (1 unità = 3 m); si rigenerano con il filtro `garage` (o `garage_lift`, `garage_booth`...).
+
+1. `godot --headless -s res://tools/export_specs.gd -- tools/blender/specs.json` esporta le misure dal catalogo
+2. `blender --background --factory-startup --python tools/blender/make_models.py -- tools/blender/specs.json models [filtro]` crea i modelli (filtro facoltativo, es. `bo_` per le sole carrozzerie)
+3. `blender --background --factory-startup --python tools/blender/preview.py -- anteprima.png models/bodies/bo_wedge.glb` fa una foto di controllo
+
+Ogni modello ha le ombre dei dettagli "cotte" nei colori dei vertici (niente texture, leggero per i telefoni: circa 25.000 triangoli per macchina). I materiali hanno nomi fissi (`paint`, `glass`, `trim`, `rim`, ...) che il gioco sostituisce con vernice, finitura e colori scelti. Un modello fatto a mano da un artista può prendere il posto di uno generato: basta lo stesso nome di file e gli stessi nomi dei materiali. I pezzi senza modello (motori, schede, pile) usano ancora quelli costruiti dal codice e sotto una carrozzeria piena non si disegnano.
+
 ## Comandi
 
 | Azione | Telefono | Tastiera |
@@ -40,7 +53,12 @@ Apri `project.godot` con Godot 4.7 e premi F5.
 - `scripts/race_view3d.gd`: pista 3D, ambiente all'aperto e telecamera da dietro
 - `scripts/bench_scene.gd`: banco da lavoro 3D dell'officina
 - `scripts/tracks.gd`: le 5 piste (tracciati e ambientazioni)
-- `scripts/garage.gd`: garage con 3 macchine, scelta di quella in gara e "ricomincia da capo"
+- `scripts/main_menu.gd`: menu a cubotti (Storia, Garage, Torneo, Partite amichevoli) con la macchina scelta che arriva nello showroom
+- `scripts/story.gd`, `scripts/cup.gd`, `scripts/modes.gd`: modalità Storia (5 capitoli) e Torneo (coppe di 3 gare a punti)
+- `scripts/garage.gd`: garage visto dall'alto; la macchina entra dal portone e si ferma sul ponte. Si tocca la macchina per i componenti, la cabina per vernice e livrea (adesivi messi dove si vuole), il gommista per cambiare mescola; nei parcheggi le altre 2 macchine
+- `scripts/garage_props.gd`: pianta del garage in scala reale, pavimento e pareti (shader) e posizione delle attrezzature
+- `scripts/look.gd`: finiture della vernice, adesivi della livrea (disegni SVG proiettati sulla scocca) e ritocchi della luce
+- `scripts/car_fx.gd`: animazioni della macchina (ruote che girano, assetto molleggiato, fiamme del turbo, fumo delle gomme, luci di stop)
 - `scripts/track_select.gd`: scelta della pista o pista a sorpresa
 - `scripts/music.gd` e `audio/race_music.wav`: musica della gara (generata da `tools/make_music.gd`)
 - `tools/check_tracks.gd`: controlla che ogni pista si chiuda e non si incroci

@@ -6,7 +6,10 @@ extends Node3D
 const Track = preload("res://scripts/track.gd")
 const PM = preload("res://scripts/part_models.gd")
 const MK = preload("res://scripts/mesh_kit.gd")
+const BL = preload("res://scripts/build_logic.gd")
 const Tracks = preload("res://scripts/tracks.gd")
+const Look = preload("res://scripts/look.gd")
+const CarFx = preload("res://scripts/car_fx.gd")
 
 const S := 0.03            # unità 3D per pixel della pista 2D (corsia 38 px = 114 mm)
 const WALL_H := 0.4
@@ -42,9 +45,13 @@ func setup(p_track: Track, cars: Array, builds: Array, p_theme: Dictionary = {})
 		add_child(holder)
 		var inner := Node3D.new()
 		holder.add_child(inner)
-		PM.build_car(inner, builds[k], cars[k].color, true, 1.0)
+		var look := {"lights": th.get("lamps", false)}
+		if cars[k].is_player:
+			look = Game.car_look()
+			look["lights"] = th.get("lamps", false)
+		PM.build_car(inner, builds[k], cars[k].color, true, 1.0, look)
 		car_nodes[cars[k]] = holder
-		car_fx[cars[k]] = _car_effects(holder, th.get("lamps", false))
+		car_fx[cars[k]] = CarFx.attach(inner, builds[k], th.get("lamps", false), cars[k].is_player)
 	cam = Camera3D.new()
 	cam.fov = 62
 	cam.near = 0.05
@@ -167,54 +174,86 @@ func _pt(k: int, o: float, dy := 0.0) -> Vector3:
 
 func _track_mesh() -> void:
 	var n := track.n
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	st.set_smooth_group(-1)
+	var road := SurfaceTool.new()
+	road.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var walls := SurfaceTool.new()
+	walls.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var base := SurfaceTool.new()
+	base.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var W: float = Track.LANE_W
 	var edge := W * 1.5 + 3.0
-	var lane_cols := [Color("3d4a5a"), Color("36424f"), Color("3d4a5a")]
+	var asphalt := Color("3a3d42")
 	var in_jump := PackedByteArray()
 	in_jump.resize(n)
 	for k in n:
 		in_jump[k] = 1 if track.zones[k] == Track.Zone.JUMP else 0
+	var dist := 0.0
+	var step := track.length / n * S
 	for k in n:
 		var k1 := k + 1
+		var d0 := dist
+		dist += step
 		if in_jump[k] == 1 or in_jump[k1 % n] == 1:
 			continue
 		var zone := track.zones[k]
-		# fondo delle corsie
+		var curve := absf(track.curv_sign[k]) > 0.0 and track.radius_at(1.0, k) < 2000.0
+		# fondo delle corsie: asfalto, con le linee bianche dipinte ai bordi
 		for L in 3:
-			var o0: float = Track.LANE_OFFSETS[L] - W * 0.5
-			var o1: float = Track.LANE_OFFSETS[L] + W * 0.5
+			var lo: float = Track.LANE_OFFSETS[L] - W * 0.5
+			var o0 := lo
+			var o1 := lo + W
 			if L == 0:
 				o0 = -edge
 			if L == 2:
 				o1 = edge
-			var col: Color = lane_cols[L]
+			var col := asphalt
+			var lines := 1.0
 			if zone == Track.Zone.CHANGER:
-				col = Color("5e6a78") if (k / 4) % 2 == 0 else Color("ff8a1f").lerp(Color("5e6a78"), 0.55)
+				col = Color("5a5f66") if (k / 4) % 2 == 0 else Color("c8661a")
+				lines = 0.0
 			if _is_ramp(k):
-				col = Color("ffd23f") if (k % 2) == 0 else Color("222222")
+				col = Color("f2c12e") if (k % 2) == 0 else Color("1d1d1d")
+				lines = 0.0
 			if k < 4:
 				col = Color.WHITE if ((k / 2) + L) % 2 == 0 else Color("111111")
-			_quad(st, _pt(k, o0), _pt(k, o1), _pt(k1, o1), _pt(k1, o0), col)
+				lines = 0.0
+			var u0 := (o0 - lo) / W
+			var u1 := (o1 - lo) / W
+			_quad_uv(road, _pt(k, o0), _pt(k, o1), _pt(k1, o1), _pt(k1, o0),
+				[Vector2(u0, d0), Vector2(u1, d0), Vector2(u1, dist), Vector2(u0, dist)], col, lines)
 		# spessore del fondo
 		for o in [-edge, edge]:
-			_quad(st, _pt(k, o), _pt(k1, o), _pt(k1, o, -0.06), _pt(k, o, -0.06), Color("3c4652"))
-		_quad(st, _pt(k, -edge, -0.06), _pt(k, edge, -0.06), _pt(k1, edge, -0.06), _pt(k1, -edge, -0.06), Color("2c333b"))
-		# pareti: esterne sempre, interne tranne sul cambio corsia
-		var walls := [-edge, edge]
+			_quad(base, _pt(k, o), _pt(k1, o), _pt(k1, o, -0.06), _pt(k, o, -0.06), Color("4a4f56"))
+		_quad(base, _pt(k, -edge, -0.06), _pt(k, edge, -0.06), _pt(k1, edge, -0.06), _pt(k1, -edge, -0.06), Color("2c333b"))
+		# pareti: esterne sempre, interne tranne sul cambio corsia; in curva bianche e rosse
+		var wl := [-edge, edge]
 		if zone != Track.Zone.CHANGER:
-			walls += [-W * 0.5, W * 0.5]
-		for o in walls:
-			_wall(st, k, o)
-	var m := StandardMaterial3D.new()
-	m.vertex_color_use_as_albedo = true
-	m.vertex_color_is_srgb = true
-	m.roughness = 0.75
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	st.generate_normals()
-	MK.mesh(self, st.commit(), Vector3.ZERO, m)
+			wl += [-W * 0.5, W * 0.5]
+		for o in wl:
+			var wc := Color("f3f1ec")
+			if curve and absf(o) > edge * 0.9 and (k / 3) % 2 == 0:
+				wc = Color("d52b2b")
+			_wall(walls, k, o, wc)
+	var rm := ShaderMaterial.new()
+	rm.shader = _asphalt_shader()
+	road.generate_normals()
+	MK.mesh(self, road.commit(), Vector3.ZERO, rm)
+	var wm := StandardMaterial3D.new()
+	wm.vertex_color_use_as_albedo = true
+	wm.vertex_color_is_srgb = true
+	wm.roughness = 0.38
+	wm.clearcoat_enabled = true
+	wm.clearcoat = 0.5
+	wm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	walls.generate_normals()
+	MK.mesh(self, walls.commit(), Vector3.ZERO, wm)
+	var bm := StandardMaterial3D.new()
+	bm.vertex_color_use_as_albedo = true
+	bm.vertex_color_is_srgb = true
+	bm.roughness = 0.8
+	bm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	base.generate_normals()
+	MK.mesh(self, base.commit(), Vector3.ZERO, bm)
 	# piloni sotto le parti rialzate
 	for k in range(0, n, 10):
 		if hgt[k] < 0.18 or in_jump[k] == 1:
@@ -237,6 +276,60 @@ func _track_mesh() -> void:
 		add_child(pit)
 
 
+func _asphalt_shader() -> Shader:
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode cull_disabled;
+varying vec3 wp;
+varying float lines;
+void vertex() {
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	lines = UV2.x;
+}
+float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vn(vec2 p) {
+	vec2 i = floor(p); vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y);
+}
+void fragment() {
+	vec3 base = COLOR.rgb;
+	float big = vn(wp.xz * 1.3) * 0.6 + vn(wp.xz * 4.0) * 0.4;
+	float grain = h21(floor(wp.xz * 260.0));
+	float stones = step(0.93, h21(floor(wp.xz * 120.0)));
+	vec3 c = base * (0.82 + 0.22 * big) + vec3(grain * 0.035) + vec3(stones * 0.05);
+	// traiettoria gommata al centro della corsia
+	float rub = (1.0 - smoothstep(0.0, 0.28, abs(UV.x - 0.5))) * lines;
+	c *= 1.0 - rub * 0.22;
+	// linee bianche dipinte sui bordi della corsia
+	float d = min(abs(UV.x), abs(UV.x - 1.0));
+	float paint = (1.0 - smoothstep(0.018, 0.03, d)) * lines * step(-0.001, UV.x) * step(UV.x, 1.001);
+	paint *= 0.85 + 0.15 * vn(wp.xz * 30.0);
+	c = mix(c, vec3(0.9, 0.9, 0.88), paint);
+	ALBEDO = c;
+	ROUGHNESS = mix(0.86 - rub * 0.18, 0.55, paint);
+	SPECULAR = 0.35;
+	// piccoli rilievi dell'asfalto
+	vec2 e = vec2(0.004, 0.0);
+	float hx = vn((wp.xz + e.xy) * 90.0) - vn((wp.xz - e.xy) * 90.0);
+	float hz = vn((wp.xz + e.yx) * 90.0) - vn((wp.xz - e.yx) * 90.0);
+	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4(hx, 0.0, hz, 0.0)).xyz * 0.25 * (1.0 - paint));
+}
+"""
+	return sh
+
+
+func _quad_uv(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, uv: Array, col: Color, lines: float) -> void:
+	var vs := [a, b, c, a, c, d]
+	var us := [uv[0], uv[1], uv[2], uv[0], uv[2], uv[3]]
+	for i in 6:
+		st.set_color(col)
+		st.set_uv(us[i])
+		st.set_uv2(Vector2(lines, 0))
+		st.add_vertex(vs[i])
+
+
 func _is_ramp(k: int) -> bool:
 	var n := track.n
 	for run in jump_runs:
@@ -247,10 +340,9 @@ func _is_ramp(k: int) -> bool:
 	return false
 
 
-func _wall(st: SurfaceTool, k: int, o: float) -> void:
+func _wall(st: SurfaceTool, k: int, o: float, col := Color("f4f1ea")) -> void:
 	var t := WALL_T / S * 0.5
 	var k1 := k + 1
-	var col := Color("f4f1ea")
 	var a0 := _pt(k, o - t)
 	var a1 := _pt(k, o + t)
 	var b0 := _pt(k1, o - t)
@@ -275,11 +367,15 @@ func _environment() -> void:
 	var sky := Sky.new()
 	var sm := ProceduralSkyMaterial.new()
 	var ground: Array = th["ground"]
+	var night: bool = th.get("lamps", false)
 	sm.sky_top_color = th["sky_top"]
 	sm.sky_horizon_color = th["sky_hor"]
-	sm.ground_horizon_color = (ground[1] as Color).lerp(th["sky_hor"], 0.5)
-	sm.ground_bottom_color = ground[0]
-	if th.get("lamps", false):
+	sm.sky_curve = 0.12
+	sm.ground_horizon_color = (ground[1] as Color).lerp(th["sky_hor"], 0.6).lerp(Color("808080"), 0.3)
+	sm.ground_bottom_color = (ground[0] as Color).lerp(Color("4a4a4a"), 0.6)
+	sm.sun_angle_max = 18.0
+	sm.sun_curve = 0.08
+	if night:
 		sm.sun_angle_max = 1.0
 		sm.sky_energy_multiplier = 0.8
 	sky.sky_material = sm
@@ -287,31 +383,22 @@ func _environment() -> void:
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = th["ambient"]
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 0.95
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	Look.polish_env(env, 0.5 if night else 0.12)
 	env.fog_enabled = true
 	env.fog_light_color = th["fog"]
-	env.fog_density = 0.0015 if not th.get("lamps", false) else 0.004
-	if th.get("lamps", false):
-		# di notte le luci brillano
-		env.glow_enabled = true
-		env.glow_intensity = 0.6
-		env.glow_bloom = 0.0
-		for gl in 7:
-			env.set_glow_level(gl, 1.0 if gl < 2 else 0.0)
-		env.glow_hdr_threshold = 1.0
+	env.fog_density = 0.0011 if not night else 0.004
+	env.fog_aerial_perspective = 0.15
+	env.fog_sky_affect = 0.2
+	if night:
+		env.glow_intensity = 0.9
+		env.glow_hdr_threshold = 0.9
 		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 		env.ambient_light_color = Color("4a5a8f")
 		env.ambient_light_energy = 0.9
 	env_node.environment = env
 	add_child(env_node)
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = th["sun_rot"]
-	sun.light_color = th["sun"]
-	sun.light_energy = th["sun_energy"]
-	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 22.0
-	add_child(sun)
+	Look.sun(self, th["sun_rot"], float(th["sun_energy"]) * 1.15, th["sun"], 26.0)
 
 
 func _scenery() -> void:
@@ -336,12 +423,31 @@ uniform vec3 col_b;
 varying vec3 wp;
 void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 float h(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float vn(vec2 p) {
+	vec2 i = floor(p); vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y);
+}
+float fbm(vec2 p) {
+	float a = 0.5; float r = 0.0;
+	for (int i = 0; i < 4; i++) { r += a * vn(p); p *= 2.1; a *= 0.5; }
+	return r;
+}
 void fragment() {
-	float s = step(0.5, fract(wp.x / 4.0));
-	vec3 c = mix(col_a, col_b, s);
-	c *= 0.94 + 0.08 * h(floor(wp.xz * 3.0));
+	float patches = fbm(wp.xz * 0.08);
+	float mow = smoothstep(0.35, 0.65, abs(fract(wp.x / 6.0) - 0.5) * 2.0) * 0.06;
+	vec3 c = mix(col_a, col_b, smoothstep(0.3, 0.7, patches));
+	c *= 0.86 + 0.2 * fbm(wp.xz * 0.9) + mow;
+	// fili d'erba / granelli
+	float blades = h(floor(wp.xz * 70.0));
+	c *= 0.92 + 0.14 * blades;
 	ALBEDO = c;
-	ROUGHNESS = 0.95;
+	ROUGHNESS = 0.92;
+	SPECULAR = 0.2;
+	vec2 e = vec2(0.03, 0.0);
+	float hx = fbm((wp.xz + e.xy) * 3.0) - fbm((wp.xz - e.xy) * 3.0);
+	float hz = fbm((wp.xz + e.yx) * 3.0) - fbm((wp.xz - e.yx) * 3.0);
+	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4(hx, 0.0, hz, 0.0)).xyz * 0.6);
 }
 """
 	sm.shader = sh
@@ -474,7 +580,7 @@ func update_view(cars: Array, player, delta: float) -> void:
 		var b := Basis.looking_at(fwd, Vector3.UP)
 		b = b * Basis(Vector3.RIGHT, pitch) * Basis(Vector3.FORWARD, roll)
 		holder.transform = Transform3D(b, p3)
-		_update_fx(c, holder)
+		_update_fx(c, holder, delta)
 	# telecamera da dietro, morbida
 	var o: float = track.lane_offset(player.lane)
 	var anchor := surface(player.idx, o)
@@ -493,6 +599,8 @@ func update_view(cars: Array, player, delta: float) -> void:
 	cam.position = cam.position.lerp(target, 1.0 - exp(-8.0 * delta))
 	# leggero tremolio quando la macchina slitta
 	var shake_amt: float = clampf(player.slip, 0.0, 1.0) * 0.06 if player.state == 0 else 0.0
+	if player.state == 0 and player.boosting:
+		shake_amt += 0.012
 	_shake += delta * 40.0
 	var jig := Vector3(sin(_shake * 1.3), sin(_shake * 1.7), 0) * shake_amt
 	cam.look_at(anchor + cam_fwd * 2.2 + Vector3(0, 0.25, 0) + jig, Vector3.UP)
@@ -879,20 +987,60 @@ func _trees(spots: Array[Vector3], rng: RandomNumberGenerator) -> void:
 			_buildings(spots, rng)
 		_:
 			var trunk := CylinderMesh.new()
-			trunk.top_radius = 0.18
-			trunk.bottom_radius = 0.25
+			trunk.top_radius = 0.14
+			trunk.bottom_radius = 0.24
 			trunk.height = 2.0
+			trunk.radial_segments = 8
 			var crown := SphereMesh.new()
-			crown.radius = 1.4
-			crown.height = 2.4
-			var mt := _multi(trunk, Color("6d4c33"), n)
-			var mc := _multi(crown, Color.WHITE, n)
+			crown.radius = 1.0
+			crown.height = 1.8
+			crown.radial_segments = 14
+			crown.rings = 8
+			var mt := _multi(trunk, Color("5b4330"), n)
+			var parts := 5
+			var mc := _multi(crown, Color.WHITE, n * parts)
+			_foliage(mc)
 			for i in n:
 				var s := rng.randf_range(0.8, 1.5)
 				var b := Basis().scaled(Vector3.ONE * s)
 				mt.multimesh.set_instance_transform(i, Transform3D(b, spots[i] + Vector3(0, 1.0 * s, 0)))
-				mc.multimesh.set_instance_transform(i, Transform3D(b.rotated(Vector3.UP, rng.randf() * TAU), spots[i] + Vector3(0, 2.6 * s, 0)))
-				mc.multimesh.set_instance_color(i, (leaf[0] as Color).lerp(leaf[1], rng.randf()))
+				var base_col := (leaf[0] as Color).lerp(leaf[1], rng.randf()).darkened(0.12)
+				for j in parts:
+					var off := Vector3(rng.randf_range(-0.7, 0.7), rng.randf_range(2.2, 3.4), rng.randf_range(-0.7, 0.7))
+					if j == 0:
+						off = Vector3(0, 2.8, 0)
+					var cs := rng.randf_range(0.8, 1.25) * s
+					var cb := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(cs, cs * 0.9, cs))
+					mc.multimesh.set_instance_transform(i * parts + j, Transform3D(cb, spots[i] + off * s))
+					mc.multimesh.set_instance_color(i * parts + j, base_col.lightened(rng.randf_range(-0.08, 0.1)))
+
+
+## Chiome degli alberi: macchie di luce e ombra tra le foglie.
+func _foliage(mi: MultiMeshInstance3D) -> void:
+	var sm := ShaderMaterial.new()
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+varying vec3 lp;
+varying vec3 tint;
+void vertex() {
+	lp = VERTEX;
+	tint = COLOR.rgb;
+	float n = sin(VERTEX.x * 7.0) * sin(VERTEX.y * 6.0) * sin(VERTEX.z * 8.0);
+	VERTEX += NORMAL * n * 0.12;
+}
+float h(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+void fragment() {
+	float leaves = h(floor(lp * 9.0));
+	float shade = 0.75 + 0.35 * leaves;
+	ALBEDO = tint * shade * (0.8 + 0.25 * clamp(lp.y, 0.0, 1.0));
+	ROUGHNESS = 0.85;
+	SPECULAR = 0.25;
+	BACKLIGHT = tint * 0.35;
+}
+"""
+	sm.shader = sh
+	mi.material_override = sm
 
 
 ## Palazzi con finestre accese (pista di notte).
@@ -1062,72 +1210,19 @@ func _lamps(edge_u: float) -> void:
 	add_child(mi)
 
 
-## Effetti della macchina: scintille quando slitta, scia azzurra della spinta, fari di notte.
-func _car_effects(holder: Node3D, night: bool) -> Dictionary:
-	var sparks := CPUParticles3D.new()
-	sparks.amount = 24
-	sparks.lifetime = 0.35
-	sparks.emitting = false
-	sparks.local_coords = false
-	sparks.direction = Vector3(0, 1, 1)
-	sparks.spread = 50.0
-	sparks.initial_velocity_min = 2.0
-	sparks.initial_velocity_max = 4.5
-	sparks.gravity = Vector3(0, -14, 0)
-	var sm := SphereMesh.new()
-	sm.radius = 0.035
-	sm.height = 0.07
-	sm.radial_segments = 4
-	sm.rings = 2
-	var smat := StandardMaterial3D.new()
-	smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	smat.albedo_color = Color(1.0, 0.75, 0.2)
-	sm.material = smat
-	sparks.mesh = sm
-	sparks.position = Vector3(0, 0.08, 0.55)
-	holder.add_child(sparks)
-	var trail := CPUParticles3D.new()
-	trail.amount = 30
-	trail.lifetime = 0.45
-	trail.emitting = false
-	trail.local_coords = false
-	trail.direction = Vector3(0, 0.3, 1)
-	trail.spread = 12.0
-	trail.initial_velocity_min = 0.6
-	trail.initial_velocity_max = 1.4
-	trail.gravity = Vector3.ZERO
-	var curve := Curve.new()
-	curve.add_point(Vector2(0, 1))
-	curve.add_point(Vector2(1, 0))
-	trail.scale_amount_curve = curve
-	var tm := SphereMesh.new()
-	tm.radius = 0.1
-	tm.height = 0.2
-	tm.radial_segments = 6
-	tm.rings = 3
-	var tmat := StandardMaterial3D.new()
-	tmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	tmat.albedo_color = Color(0.45, 0.85, 1.0, 0.55)
-	tmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	tm.material = tmat
-	trail.mesh = tm
-	trail.position = Vector3(0, 0.25, 0.75)
-	holder.add_child(trail)
-	if night:
-		var hm := StandardMaterial3D.new()
-		hm.albedo_color = Color("fff6d8")
-		hm.emission_enabled = true
-		hm.emission = Color("fff6d8")
-		hm.emission_energy_multiplier = 4.0
-		for x in [-0.03, 0.03]:
-			var hl := MK.box(holder, Vector3(0.16, 0.08, 0.04), Vector3(x * 10.0, 0.22, -0.8), Color("fff6d8"), 0.0)
-			hl.material_override = hm
-	return {"sparks": sparks, "trail": trail}
-
-
-func _update_fx(c, holder: Node3D) -> void:
-	var fx: Dictionary = car_fx[c]
+func _update_fx(c, holder: Node3D, delta: float) -> void:
+	var fx = car_fx[c]
 	var running: bool = c.state == 0 and holder.visible
-	(fx["sparks"] as CPUParticles3D).emitting = running and c.slip > 0.15 and not c.airborne
-	var boosting: bool = running and c.v > c.vmax * 0.95 and not c.airborne
-	(fx["trail"] as CPUParticles3D).emitting = boosting
+	var speed: float = c.v if c.state != 1 else 0.0
+	# assetto: si siede dietro in accelerazione, si tuffa in frenata, si piega fuori in curva
+	var pitch_t := clampf(float(c.accel_now) * 0.00012, -0.06, 0.06)
+	if c.braking and speed > 80.0:
+		pitch_t = -0.07
+	var r: float = track.radius_at(c.lane, floori(c.idx))
+	var lat := 0.0
+	if r < 3000.0 and running:
+		lat = clampf(speed * speed / maxf(r, 1.0) * 0.00011, 0.0, 0.09) * -track.curv_sign[posmod(floori(c.idx), track.n)]
+	fx.update(delta, speed * S, pitch_t, lat, running and c.boosting, c.braking,
+		running and not c.airborne and (c.slip > 0.08 or (c.braking and speed > 200.0)),
+		running and c.slip > 0.15 and not c.airborne,
+		running and c.v > c.vmax * 0.95 and not c.airborne)

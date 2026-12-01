@@ -53,6 +53,9 @@ var out_count := 0
 var finish_time := -1.0
 var last_msg := ""
 var cheer_cd := 0.0
+var boosting := false     # per la grafica: turbo acceso
+var braking := false      # per la grafica: luci di stop
+var accel_now := 0.0      # accelerazione dell'ultimo passo (px/s²), per l'assetto
 
 # Guasti ed effetti elettrici (dai consigli del meccanico)
 var fx: Dictionary = {}
@@ -162,6 +165,10 @@ func use_special() -> bool:
 func sim(dt: float, now: float, cars: Array) -> void:
 	cheer_cd -= dt
 	special_t = maxf(0.0, special_t - dt)
+	if state != State.RUN:
+		boosting = false
+		braking = state == State.BROKEN
+		accel_now = 0.0
 	if state == State.OUT:
 		out_timer -= dt
 		if out_timer <= 0.0:
@@ -183,6 +190,7 @@ func sim(dt: float, now: float, cars: Array) -> void:
 	var cmd := _delayed_cmd(now)
 	var boost: bool = cmd[0] and battery > 0.02
 	var brake: bool = cmd[1]
+	var v_before := v
 	var i := floori(idx) % track.n
 	var zone := track.zone_at(i)
 
@@ -213,6 +221,10 @@ func sim(dt: float, now: float, cars: Array) -> void:
 		v = minf(target, v + a * dt)
 	else:
 		v = move_toward(v, target, COAST_DECEL * dt)
+
+	boosting = (boost or sprint) and not airborne
+	braking = brake
+	accel_now = lerpf(accel_now, (v - v_before) / maxf(dt, 0.0001), 0.2)
 
 	# Batteria
 	var use := draw_mult * (1.8 if boost else 1.0) * (0.35 + 0.65 * v / vmax)
