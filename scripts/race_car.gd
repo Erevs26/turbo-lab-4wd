@@ -72,7 +72,8 @@ func setup(p_track: Track, p_eq: Dictionary, info: Dictionary) -> void:
 	acc = 170.0 + 4.5 * stats["accel"]
 	grip_k = 520.0 + 8.5 * stats["grip"]
 	stab_v = 300.0 + 3.8 * stats["stab"]
-	capacity = 30.0 + 0.6 * stats["autonomy"]
+	# una carica dura una gara intera; le batterie migliori arrivano con più margine
+	capacity = 55.0 + 1.1 * stats["autonomy"]
 	delay = 0.42 - 0.0034 * stats["react"]
 	out_penalty = 2.0 - 0.01 * stats["rob"]
 	wing = eq.get("alettone", "a_none")
@@ -192,7 +193,7 @@ func sim(dt: float, now: float, cars: Array) -> void:
 		v = move_toward(v, target, COAST_DECEL * dt)
 
 	# Batteria
-	var use := draw_mult * (2.1 if boost else 1.0) * (0.35 + 0.65 * v / vmax)
+	var use := draw_mult * (1.8 if boost else 1.0) * (0.35 + 0.65 * v / vmax)
 	battery = maxf(0.0, battery - dt * use / capacity)
 
 	# Curve: oltre il limite la macchina slitta e può volare fuori

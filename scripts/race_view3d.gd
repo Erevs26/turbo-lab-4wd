@@ -303,7 +303,7 @@ func _scenery() -> void:
 	# prato a strisce
 	var grass := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
-	pm.size = size
+	pm.size = Vector2(500, 500)
 	grass.mesh = pm
 	var sm := ShaderMaterial.new()
 	var sh := Shader.new()
@@ -360,6 +360,7 @@ void fragment() {
 		var pos := start + side * -6.0 + fwd * (i * 4.0 - 4.0)
 		pos.y = 0
 		_tent(pos, cols[i])
+	_venue(c)
 
 
 func _multi(mesh: Mesh, col: Color, count: int) -> MultiMeshInstance3D:
@@ -435,13 +436,13 @@ func update_view(cars: Array, player, delta: float) -> void:
 		else:
 			holder.visible = true
 			p3.y = _car_height(c, p3.y)
-			var ahead := _lerp_arr(hgt, c.idx + 2.0)
-			var behind := _lerp_arr(hgt, c.idx - 2.0)
+			var ahead := surface(c.idx + 2.0, o).y
+			var behind := surface(c.idx - 2.0, o).y
 			pitch = atan2(ahead - behind, 4.0 * track.length / track.n * S)
 			if c.airborne:
 				pitch *= 0.4
 		var b := Basis.looking_at(fwd, Vector3.UP)
-		b = b * Basis(Vector3.RIGHT, pitch) * Basis(Vector3.FORWARD, -roll)
+		b = b * Basis(Vector3.RIGHT, pitch) * Basis(Vector3.FORWARD, roll)
 		holder.transform = Transform3D(b, p3)
 	# telecamera da dietro, morbida
 	var o: float = track.lane_offset(player.lane)
@@ -467,3 +468,273 @@ func update_view(cars: Array, player, delta: float) -> void:
 ## Nelle curve sopraelevate la pista si alza quanto basta perché il lato interno resti sopra il prato.
 func _lift(b: float) -> float:
 	return (Track.LANE_W * 1.5 + 3.0) * S * absf(sin(b))
+
+
+# ---------------------------------------------------------------- ambientazione: tribuna, cartelloni, bandiere, colline
+
+var _samples: Array[Vector2] = []
+
+
+## Vero se il punto (sul piano, in unità 3D) è ad almeno r dalla pista.
+func _free(p: Vector2, r: float) -> bool:
+	if _samples.is_empty():
+		for k in range(0, track.n, 3):
+			_samples.append(track.center[k] * S)
+	for s in _samples:
+		if s.distance_to(p) < r:
+			return false
+	return true
+
+
+## Direzione di marcia e lato destro della pista nel campione k.
+func _frame(k: int) -> Dictionary:
+	var kk := posmod(k, track.n)
+	var nr := Vector3(track.normals[kk].x, 0, track.normals[kk].y)
+	var t := track.center[(kk + 2) % track.n] - track.center[(kk - 1 + track.n) % track.n]
+	return {"n": nr, "f": Vector3(t.x, 0, t.y).normalized()}
+
+
+func _edge_px() -> float:
+	return Track.LANE_W * 1.5 + 3.0
+
+
+func _venue(center: Vector2) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 99
+	var edge_u := _edge_px() * S
+	_start_gantry(edge_u)
+	_grandstand(edge_u, rng)
+	_boards(edge_u)
+	_flags(edge_u)
+	_tire_stacks(edge_u)
+	_bushes(center, rng)
+	_hills(center, rng)
+	_clouds(center, rng)
+
+
+func _start_gantry(edge_u: float) -> void:
+	var fr := _frame(2)
+	var base := _pt(2, 0.0)
+	var g := Node3D.new()
+	g.position = Vector3(base.x, 0, base.z)
+	g.basis = Basis.looking_at(fr["f"], Vector3.UP)
+	add_child(g)
+	var w := edge_u + 0.5
+	for x in [-w, w]:
+		MK.box(g, Vector3(0.22, 2.6, 0.22), Vector3(x, 1.3, 0), Color("2b2b2b"), 0.4)
+	var bw := w * 2.0 + 0.4
+	MK.box(g, Vector3(bw, 0.55, 0.18), Vector3(0, 2.45, 0), Color("ff8a1f"))
+	for i in 12:
+		MK.box(g, Vector3(bw / 12.0, 0.12, 0.2), Vector3(-bw * 0.5 + (i + 0.5) * bw / 12.0, 2.12, 0), Color.WHITE if i % 2 == 0 else Color("111111"))
+	for sd in [1.0, -1.0]:
+		var lab := Label3D.new()
+		lab.text = "TURBO LAB 4WD"
+		lab.font_size = 96
+		lab.pixel_size = 0.004
+		lab.outline_size = 12
+		lab.position = Vector3(0, 2.47, sd * 0.1)
+		lab.rotation_degrees.y = 0.0 if sd > 0 else 180.0
+		g.add_child(lab)
+
+
+func _grandstand(edge_u: float, rng: RandomNumberGenerator) -> void:
+	# lungo il primo rettilineo, dal lato dove c'è spazio
+	var k0 := 40
+	var k1 := 130
+	var km := (k0 + k1) / 2
+	var fr := _frame(km)
+	var mid := _pt(km, 0.0)
+	var side := 0.0
+	for sd in [-1.0, 1.0]:
+		var test: Vector3 = Vector3(mid.x, 0, mid.z) + fr["n"] * sd * (edge_u + 3.5)
+		if _free(Vector2(test.x, test.z), edge_u + 2.5):
+			side = sd
+			break
+	if side == 0.0:
+		return
+	var length := track.center[k0].distance_to(track.center[k1]) * S
+	var g := Node3D.new()
+	g.position = Vector3(mid.x, 0, mid.z) + fr["n"] * side * (edge_u + 2.2)
+	# le file salgono allontanandosi dalla pista (+Z locale = verso l'esterno)
+	g.basis = Basis.looking_at(-fr["n"] * side, Vector3.UP)
+	add_child(g)
+	var rows := 6
+	for r in rows:
+		var h := 0.35 + r * 0.35
+		MK.box(g, Vector3(length, h, 0.55), Vector3(0, h * 0.5, r * 0.55), Color("9aa5b1") if r % 2 == 0 else Color("8b96a2"))
+	for x in [-length * 0.5 + 0.2, 0.0, length * 0.5 - 0.2]:
+		MK.box(g, Vector3(0.12, 3.6, 0.12), Vector3(x, 1.8, rows * 0.55), Color("5f6b77"), 0.4)
+	MK.box(g, Vector3(length + 0.6, 0.1, rows * 0.55 + 0.8), Vector3(0, 3.6, rows * 0.55 * 0.5), Color("e53935"), 0.0, Vector3(-6, 0, 0))
+	# pubblico
+	var body := CapsuleMesh.new()
+	body.radius = 0.11
+	body.height = 0.5
+	var per_row := int((length - 0.4) / 0.32)
+	var mm := _multi(body, Color.WHITE, per_row * rows)
+	var palette := [Color("e53935"), Color("1e88e5"), Color("fdd835"), Color("43a047"), Color("ffffff"), Color("8e24aa"), Color("ff8a1f"), Color("212121")]
+	var i := 0
+	for r in rows:
+		for c in per_row:
+			var p := Vector3(-length * 0.5 + 0.2 + c * 0.32 + rng.randf_range(-0.05, 0.05), 0.35 + r * 0.35 + 0.25, r * 0.55)
+			var xf := g.transform * Transform3D(Basis(), p)
+			if rng.randf() > 0.85:
+				xf = Transform3D(Basis().scaled(Vector3.ONE * 0.001), xf.origin)
+			mm.multimesh.set_instance_transform(i, xf)
+			mm.multimesh.set_instance_color(i, palette[rng.randi() % palette.size()])
+			i += 1
+
+
+func _boards(edge_u: float) -> void:
+	var xfs: Array[Transform3D] = []
+	var cols: Array[Color] = []
+	var palette := [Color("e53935"), Color("ffffff"), Color("1e88e5"), Color("fdd835"), Color("ff8a1f")]
+	var step := 5
+	for k in range(0, track.n, step):
+		if track.zones[k] == Track.Zone.JUMP:
+			continue
+		var fr := _frame(k)
+		for sd in [-1.0, 1.0]:
+			var p := _pt(k, sd * _edge_px())
+			var q: Vector3 = Vector3(p.x, 0, p.z) + fr["n"] * sd * 0.9
+			if not _free(Vector2(q.x, q.z), edge_u + 0.5):
+				continue
+			xfs.append(Transform3D(Basis.looking_at(fr["f"], Vector3.UP), q + Vector3(0, 0.2, 0)))
+			cols.append(palette[(k / step + (1 if sd > 0 else 0)) % palette.size()])
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.04, 0.4, float(step) * track.length / track.n * S * 0.96)
+	var mm := _multi(bm, Color.WHITE, xfs.size())
+	for i in xfs.size():
+		mm.multimesh.set_instance_transform(i, xfs[i])
+		mm.multimesh.set_instance_color(i, cols[i])
+
+
+func _flags(edge_u: float) -> void:
+	var poles: Array[Transform3D] = []
+	var flags: Array[Transform3D] = []
+	var cols: Array[Color] = []
+	var palette := [Color("e53935"), Color("1e88e5"), Color("fdd835"), Color("43a047"), Color("ff8a1f")]
+	for k in range(10, track.n, 36):
+		var fr := _frame(k)
+		for sd in [-1.0, 1.0]:
+			var p := _pt(k, sd * _edge_px())
+			var q: Vector3 = Vector3(p.x, 0, p.z) + fr["n"] * sd * 1.6
+			if not _free(Vector2(q.x, q.z), edge_u + 1.0):
+				continue
+			poles.append(Transform3D(Basis(), q + Vector3(0, 1.4, 0)))
+			var b := Basis.looking_at(fr["n"], Vector3.UP)
+			flags.append(Transform3D(b, q + Vector3(0, 2.5, 0) + b.x * 0.32))
+			cols.append(palette[cols.size() % palette.size()])
+	var pm := CylinderMesh.new()
+	pm.top_radius = 0.03
+	pm.bottom_radius = 0.04
+	pm.height = 2.8
+	var mp := _multi(pm, Color("dddddd"), poles.size())
+	var fm := BoxMesh.new()
+	fm.size = Vector3(0.6, 0.38, 0.02)
+	var mf := _multi(fm, Color.WHITE, flags.size())
+	for j in poles.size():
+		mp.multimesh.set_instance_transform(j, poles[j])
+		mf.multimesh.set_instance_transform(j, flags[j])
+		mf.multimesh.set_instance_color(j, cols[j])
+
+
+func _tire_stacks(edge_u: float) -> void:
+	var xfs: Array[Transform3D] = []
+	var cols: Array[Color] = []
+	for k in range(0, track.n, 4):
+		if absf(bank[k]) < deg_to_rad(BANK_DEG) * 0.5:
+			continue
+		var sd := -signf(bank[k])  # lato esterno della curva
+		var fr := _frame(k)
+		var p := _pt(k, sd * _edge_px())
+		var q: Vector3 = Vector3(p.x, 0, p.z) + fr["n"] * sd * 0.65
+		if not _free(Vector2(q.x, q.z), edge_u + 0.3):
+			continue
+		for h in 3:
+			xfs.append(Transform3D(Basis(), q + Vector3(0, 0.07 + h * 0.13, 0)))
+			cols.append(Color("1a1a1a") if (k / 4 + h) % 3 != 0 else Color("e53935"))
+	var tor := TorusMesh.new()
+	tor.inner_radius = 0.12
+	tor.outer_radius = 0.24
+	var mm := _multi(tor, Color.WHITE, xfs.size())
+	for i in xfs.size():
+		mm.multimesh.set_instance_transform(i, xfs[i])
+		mm.multimesh.set_instance_color(i, cols[i])
+
+
+func _bushes(center: Vector2, rng: RandomNumberGenerator) -> void:
+	var xfs: Array[Transform3D] = []
+	var tries := 0
+	while xfs.size() < 140 and tries < 3000:
+		tries += 1
+		var p := center + Vector2(rng.randf_range(-35, 35), rng.randf_range(-30, 30))
+		if not _free(p, 3.2):
+			continue
+		var s := rng.randf_range(0.4, 0.9)
+		xfs.append(Transform3D(Basis().scaled(Vector3(s, s * 0.7, s)), Vector3(p.x, s * 0.25, p.y)))
+	var sph := SphereMesh.new()
+	sph.radius = 0.6
+	sph.height = 1.0
+	sph.radial_segments = 12
+	sph.rings = 6
+	var mm := _multi(sph, Color.WHITE, xfs.size())
+	for i in xfs.size():
+		mm.multimesh.set_instance_transform(i, xfs[i])
+		mm.multimesh.set_instance_color(i, Color("2f6b2a").lerp(Color("4f8f3a"), rng.randf()))
+
+
+func _hills(center: Vector2, rng: RandomNumberGenerator) -> void:
+	var sph := SphereMesh.new()
+	sph.radius = 1.0
+	sph.height = 2.0
+	var mm := _multi(sph, Color.WHITE, 26)
+	for i in 26:
+		var a := TAU * i / 26.0 + rng.randf_range(-0.1, 0.1)
+		var s := rng.randf_range(18, 34)
+		var p := center + Vector2(cos(a), sin(a)) * rng.randf_range(70, 110)
+		mm.multimesh.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(s, s * rng.randf_range(0.25, 0.45), s)), Vector3(p.x, -s * 0.1, p.y)))
+		mm.multimesh.set_instance_color(i, Color("4d7f3b").lerp(Color("6c9a4b"), rng.randf()))
+	# montagne lontane
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.0
+	cone.bottom_radius = 1.0
+	cone.height = 1.0
+	cone.radial_segments = 7
+	var mt := _multi(cone, Color.WHITE, 12)
+	for i in 12:
+		var a := TAU * i / 12.0 + 0.2
+		var p := center + Vector2(cos(a), sin(a)) * rng.randf_range(150, 190)
+		var s := rng.randf_range(40, 70)
+		mt.multimesh.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(s, s * 0.7, s)), Vector3(p.x, s * 0.3, p.y)))
+		mt.multimesh.set_instance_color(i, Color("8ea3b8").lerp(Color("a9bccd"), rng.randf()))
+
+
+func _clouds(center: Vector2, rng: RandomNumberGenerator) -> void:
+	var xfs: Array[Transform3D] = []
+	for i in 14:
+		var c := center + Vector2(rng.randf_range(-120, 120), rng.randf_range(-120, 120))
+		var y := rng.randf_range(28, 40)
+		for j in 4:
+			var s := rng.randf_range(4, 8)
+			var o := Vector3(rng.randf_range(-6, 6), rng.randf_range(-1, 1), rng.randf_range(-3, 3))
+			xfs.append(Transform3D(Basis().scaled(Vector3(s * 1.6, s * 0.6, s)), Vector3(c.x, y, c.y) + o))
+	var sph := SphereMesh.new()
+	sph.radius = 1.0
+	sph.height = 2.0
+	sph.radial_segments = 12
+	sph.rings = 6
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = sph
+	mm.instance_count = xfs.size()
+	for i in xfs.size():
+		mm.set_instance_transform(i, xfs[i])
+	var mi := MultiMeshInstance3D.new()
+	mi.multimesh = mm
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(1, 1, 1, 0.92)
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
