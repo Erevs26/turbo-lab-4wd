@@ -30,5 +30,6 @@ Apri `project.godot` con Godot 4.7 e premi F5.
 - `scripts/workshop.gd`: officina (montaggio, cablaggio, carrozzeria, analisi)
 - `scripts/wiring_view.gd`, `scripts/analysis_view.gd`: cablaggio e strumenti di analisi
 - `scripts/mesh_kit.gd`, `scripts/part_models.gd`: modelli 3D generati dal codice
+- `scripts/body_shape.gd`: carrozzerie a guscio con parafanghi e passaruota
 - `scripts/track.gd`, `scripts/race_car.gd`, `scripts/race.gd`: gara
 - `tools/test_build.gd`: test automatico di montaggio e circuito

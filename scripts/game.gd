@@ -39,6 +39,7 @@ var body_colors: Array[Color] = [
 	Color("1e88e5"), Color("2ecc71"), Color("f5f5f5"), Color("263238"),
 ]
 var _theme: Theme
+var _light_theme: Theme
 
 
 func _ready() -> void:
@@ -147,4 +148,68 @@ func get_theme() -> Theme:
 	t.set_stylebox("fill", "ProgressBar", _box(Color("ff8a1f"), 6, 0))
 	t.set_color("default_color", "RichTextLabel", Color("e8eef5"))
 	_theme = t
+	return t
+
+
+func _lbox(col: Color, radius := 10, margin := 12, border := Color(0, 0, 0, 0)) -> StyleBoxFlat:
+	var sb := _box(col, radius, margin)
+	if border.a > 0.0:
+		sb.border_color = border
+		sb.set_border_width_all(1)
+	return sb
+
+
+## Tema chiaro e pulito per l'officina.
+func get_light_theme() -> Theme:
+	if _light_theme:
+		return _light_theme
+	var ink := Color("1f2d3d")
+	var t := Theme.new()
+	t.default_font_size = 18
+	# pulsante principale: arancione pieno, testo bianco
+	t.set_stylebox("normal", "Button", _lbox(Color("ff8a1f")))
+	t.set_stylebox("hover", "Button", _lbox(Color("ff9d45")))
+	t.set_stylebox("pressed", "Button", _lbox(Color("e8770c")))
+	t.set_stylebox("disabled", "Button", _lbox(Color("e3e8ee")))
+	t.set_stylebox("focus", "Button", StyleBoxEmpty.new())
+	for c in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
+		t.set_color(c, "Button", Color.WHITE)
+	t.set_color("font_disabled_color", "Button", Color("a3afbc"))
+	# pulsanti secondari e schede: grigio chiarissimo, selezionati in arancione
+	t.set_type_variation("CatButton", "Button")
+	t.set_stylebox("normal", "CatButton", _lbox(Color("f2f5f8"), 10, 10, Color("e1e6ec")))
+	t.set_stylebox("hover", "CatButton", _lbox(Color("e8edf2"), 10, 10, Color("d5dce4")))
+	t.set_stylebox("pressed", "CatButton", _lbox(Color("ff8a1f"), 10, 10))
+	t.set_stylebox("hover_pressed", "CatButton", _lbox(Color("ff9d45"), 10, 10))
+	t.set_stylebox("disabled", "CatButton", _lbox(Color("f7f9fb"), 10, 10, Color("eef1f4")))
+	for c in ["font_color", "font_hover_color", "font_focus_color"]:
+		t.set_color(c, "CatButton", ink)
+	t.set_color("font_pressed_color", "CatButton", Color.WHITE)
+	t.set_color("font_hover_pressed_color", "CatButton", Color.WHITE)
+	t.set_color("font_disabled_color", "CatButton", Color("b8c2cc"))
+	# pulsante per togliere
+	t.set_type_variation("DangerButton", "Button")
+	t.set_stylebox("normal", "DangerButton", _lbox(Color("fdecec"), 10, 8, Color("f5c9c9")))
+	t.set_stylebox("hover", "DangerButton", _lbox(Color("fbd9d9"), 10, 8, Color("f0b0b0")))
+	t.set_stylebox("pressed", "DangerButton", _lbox(Color("e53935"), 10, 8))
+	for c in ["font_color", "font_hover_color", "font_focus_color"]:
+		t.set_color(c, "DangerButton", Color("d32f2f"))
+	t.set_color("font_pressed_color", "DangerButton", Color.WHITE)
+	t.set_stylebox("panel", "PanelContainer", _lbox(Color.WHITE, 14, 14, Color("e3e8ee")))
+	t.set_color("font_color", "Label", ink)
+	t.set_color("default_color", "RichTextLabel", ink)
+	t.set_stylebox("background", "ProgressBar", _lbox(Color("eef1f4"), 6, 0))
+	t.set_stylebox("fill", "ProgressBar", _lbox(Color("ff8a1f"), 6, 0))
+	var sg := StyleBoxFlat.new()
+	sg.bg_color = Color("cfd6de")
+	sg.set_corner_radius_all(4)
+	sg.content_margin_left = 4
+	t.set_stylebox("grabber", "VScrollBar", sg)
+	t.set_stylebox("grabber_highlight", "VScrollBar", sg)
+	t.set_stylebox("grabber_pressed", "VScrollBar", sg)
+	var sbg := StyleBoxFlat.new()
+	sbg.bg_color = Color(0, 0, 0, 0)
+	sbg.content_margin_left = 6
+	t.set_stylebox("scroll", "VScrollBar", sbg)
+	_light_theme = t
 	return t

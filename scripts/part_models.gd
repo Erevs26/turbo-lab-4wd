@@ -3,6 +3,7 @@ extends RefCounted
 
 const MK = preload("res://scripts/mesh_kit.gd")
 const BL = preload("res://scripts/build_logic.gd")
+const BS = preload("res://scripts/body_shape.gd")
 
 const COPPER := Color("c8873a")
 const GOLD := Color("d4af37")
@@ -146,7 +147,7 @@ static func part_model(n: Node3D, p: Dictionary, side: float, body_col: Color) -
 			if h > 0.0:
 				for x in [-span * 0.3, span * 0.3]:
 					MK.box(n, Vector3(0.02, h, 0.03), Vector3(x, h * 0.5 - 0.05, 0), Color("222222"))
-				MK.mesh(n, MK.airfoil(span, float(p["chord"]), 0.12), Vector3(0, h - 0.05, 0), MK.mat(wc, 0.2, 0.4), Vector3(-8, 0, 0))
+				MK.mesh(n, MK.airfoil(span, float(p["chord"]), float(p["chord"]) * 0.14), Vector3(0, h - 0.05, 0), MK.mat(wc, 0.2, 0.4), Vector3(-8, 0, 0))
 				for x in [-span * 0.5, span * 0.5]:
 					MK.box(n, Vector3(0.012, 0.08, float(p["chord"]) * 1.1), Vector3(x, h - 0.05, 0), wc)
 			else:
@@ -247,21 +248,5 @@ static func _pcb(n: Node3D, size: Vector3, col: Color) -> void:
 
 
 static func body_model(n: Node3D, p: Dictionary, length: float, col: Color, alpha := 1.0, fit := {}) -> void:
-	var half := length * 0.5 * 1.02
-	var bm := MK.mat(col, 0.25, 0.35, alpha)
-	var stations: Array = fit["stations"] if fit.has("stations") else p["stations"]
-	MK.mesh(n, MK.loft(stations, half), Vector3.ZERO, bm)
-	var cp: Array = p.get("canopy", [])
-	if cp.size() == 5:
-		var sph := SphereMesh.new()
-		sph.radius = 1.0
-		sph.height = 2.0
-		sph.is_hemisphere = true
-		var cy := float(cp[2]) - 0.005 + float(fit.get("canopy_dy", 0.0))
-		var mi := MK.mesh(n, sph, Vector3(cp[0], cy, float(cp[1]) * half), MK.mat(Color("0d1b2a"), 0.6, 0.15, maxf(alpha, 0.85)))
-		mi.scale = Vector3(float(cp[3]) * 0.95, float(cp[3]) * 0.55, float(cp[4]) * 0.45)
-	# fari e strisce
-	if alpha >= 1.0:
-		var front: Array = stations[0]
-		for x in [-0.12, 0.12]:
-			MK.box(n, Vector3(0.06, 0.02, 0.02), Vector3(x * float(front[1]) / 0.3, float(front[2]) * 0.7, -half * 1.0 + 0.01), Color("fff59d"))
+	var ctx: Dictionary = fit["ctx"] if fit.has("ctx") else BS.default_ctx(length)
+	BS.build(n, p, ctx, col, alpha)

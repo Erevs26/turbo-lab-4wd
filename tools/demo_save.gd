@@ -33,9 +33,6 @@ func _init() -> void:
 		b["wires"] = [["batt_center.p", "switch.a"], ["switch.b", "esc.vin"], ["batt_center.n", "esc.gnd"], ["esc.mp", "motor.mn"], ["esc.mn", "motor.mp"], ["chip.vcc", "esc.v5"], ["chip.gnd", "esc.gnd"]]
 		var bf := BL.body_fit(b)
 		print("fit ", body, " area x", bf.get("area_ratio", 1.0), " cd ", BL.compute(b)["drag"])
-		if "--verbose" in OS.get_cmdline_user_args():
-			for s in bf["stations"]:
-				print("   %.2f hw %.2f top %.2f bot %.2f" % [s[0], s[1], s[2], s[3]])
 	var f := FileAccess.open("user://save_v2.json", FileAccess.WRITE)
 	f.store_string(JSON.stringify({"build": b, "color": "1e88e5", "level": "apprendista", "tutorial_done": false}))
 	quit()

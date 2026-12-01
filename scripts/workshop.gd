@@ -10,16 +10,22 @@ const AnalysisView = preload("res://scripts/analysis_view.gd")
 
 const GRID_SHADER := """
 shader_type spatial;
-uniform vec4 base_col : source_color = vec4(0.09, 0.30, 0.19, 1.0);
-uniform vec4 line_col : source_color = vec4(0.30, 0.70, 0.45, 1.0);
+uniform vec4 base_col : source_color = vec4(0.80, 0.84, 0.88, 1.0);
+uniform vec4 line_col : source_color = vec4(0.68, 0.74, 0.81, 1.0);
 void fragment() {
-	vec2 uv = UV * 30.0;
+	vec2 uv = UV * 225.0;
 	vec2 g = abs(fract(uv - 0.5) - 0.5) / fwidth(uv);
 	float l = 1.0 - min(min(g.x, g.y), 1.0);
 	ALBEDO = mix(base_col.rgb, line_col.rgb, l * 0.7);
 	ROUGHNESS = 0.9;
 }
 """
+
+const INK := Color("1f2d3d")
+const MUTED := Color("6b7a8c")
+const OK_COL := Color("1f9d4a")
+const WARN_COL := Color("c26a00")
+const BAD_COL := Color("d43c3c")
 
 const TABS := [["montaggio", "Montaggio"], ["cablaggio", "Cablaggio"], ["carrozzeria", "Carrozzeria"], ["analisi", "Analisi"]]
 
@@ -67,7 +73,7 @@ var _dragging := false
 
 
 func _ready() -> void:
-	theme = Game.get_theme()
+	theme = Game.get_light_theme()
 	build = Game.build
 	if not Game.tutorial_done:
 		Game.level = "apprendista"
@@ -98,7 +104,7 @@ func _ready() -> void:
 
 func _build_ui() -> void:
 	var bg := ColorRect.new()
-	bg.color = Color("14202e")
+	bg.color = Color("eef1f5")
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(bg)
 	var margin := MarginContainer.new()
@@ -193,6 +199,9 @@ func _build_ui() -> void:
 	wiring = WiringView.new()
 	wiring.set_anchors_preset(Control.PRESET_FULL_RECT)
 	wiring.wires_changed.connect(func(): _changed(true))
+	wiring.selection_changed.connect(func():
+		if tab == "cablaggio":
+			_fill_left())
 	center.add_child(wiring)
 	analysis = AnalysisView.new()
 	analysis.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -245,7 +254,7 @@ func _small_btn(parent: Control, text: String, cb: Callable) -> Button:
 	return b
 
 
-func _label(parent: Control, text: String, fs := 16, col := Color("e8eef5")) -> Label:
+func _label(parent: Control, text: String, fs := 16, col := INK) -> Label:
 	var l := Label.new()
 	l.text = text
 	l.add_theme_font_size_override("font_size", fs)
@@ -311,7 +320,7 @@ func _fill_parts() -> void:
 			_fill_left()
 			_show_info())
 		grid.add_child(b)
-	_label(left_box, "Tocca un pezzo, poi tocca un aggancio verde sulla macchina.", 13, Color("9fb3c8"))
+	_label(left_box, "Tocca un pezzo, poi tocca un aggancio verde sulla macchina.", 13, MUTED)
 	for p in BL.parts_in(cur_cat):
 		left_box.add_child(_part_button(p))
 
@@ -371,8 +380,8 @@ func _short_spec(p: Dictionary) -> String:
 
 func _fill_wiring() -> void:
 	_label(left_box, "CABLAGGIO", 18)
-	_label(left_box, "Trascina da un morsetto all'altro per tirare un cavo. Tocca il pallino di un cavo e poi la ✕ per toglierlo.", 14, Color("9fb3c8"))
-	for pair in [["Alimentazione +", Color("e53935")], ["Massa (GND, −)", Color("212121")], ["Motore", Color("1e88e5")], ["Segnali", Color("fdd835")], ["Interruttore", Color("ff8a1f")]]:
+	_label(left_box, "Trascina da un morsetto all'altro per tirare un cavo. Per toglierlo, tocca il cavo e poi «Togli cavo», oppure usa la ✕ nell'elenco qui sotto.", 14, MUTED)
+	for pair in [["Alimentazione +", Color("e53935")], ["Massa (GND, −)", Color("212121")], ["Motore", Color("1e88e5")], ["Segnali", Color("f2b705")], ["Interruttore", Color("ff8a1f")]]:
 		var h := HBoxContainer.new()
 		var cr := ColorRect.new()
 		cr.color = pair[1]
@@ -387,13 +396,48 @@ func _fill_wiring() -> void:
 	vb.custom_minimum_size.y = 50
 	vb.pressed.connect(_verify)
 	left_box.add_child(vb)
-	var cb := Button.new()
-	cb.text = "Togli tutti i cavi"
-	cb.theme_type_variation = "CatButton"
-	cb.pressed.connect(func():
-		build["wires"].clear()
-		_changed(true))
-	left_box.add_child(cb)
+	var wires: Array = build["wires"]
+	if not wires.is_empty():
+		_label(left_box, "CAVI COLLEGATI (%d)" % wires.size(), 14, MUTED)
+	for i in wires.size():
+		var w: Array = wires[i]
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		var sw := ColorRect.new()
+		sw.color = wiring.wire_color(w[0], w[1])
+		sw.custom_minimum_size = Vector2(6, 0)
+		row.add_child(sw)
+		var wb := Button.new()
+		wb.theme_type_variation = "CatButton"
+		wb.toggle_mode = true
+		wb.button_pressed = wiring.selected_wire == i
+		wb.text = "%s\n→ %s" % [wiring.term_label(w[0]), wiring.term_label(w[1])]
+		wb.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		wb.custom_minimum_size.y = 48
+		wb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		wb.add_theme_font_size_override("font_size", 13)
+		wb.pressed.connect(func():
+			wiring.selected_wire = i
+			wiring.queue_redraw()
+			_fill_left())
+		row.add_child(wb)
+		var xb := Button.new()
+		xb.text = "✕"
+		xb.tooltip_text = "Togli questo cavo"
+		xb.custom_minimum_size = Vector2(40, 36)
+		xb.theme_type_variation = "DangerButton"
+		xb.pressed.connect(wiring.remove_wire.bind(i))
+		row.add_child(xb)
+		left_box.add_child(row)
+	if wires.size() > 1:
+		var cb := Button.new()
+		cb.text = "Togli tutti i cavi"
+		cb.theme_type_variation = "CatButton"
+		cb.pressed.connect(func():
+			build["wires"].clear()
+			wiring.selected_wire = -1
+			_changed(true))
+		left_box.add_child(cb)
 	if not verify_result.is_empty():
 		var r := RichTextLabel.new()
 		r.bbcode_enabled = true
@@ -408,25 +452,25 @@ func _verify_bbcode() -> String:
 	var errs: Array = verify_result["errors"]
 	var warns: Array = verify_result["warnings"]
 	if errs.is_empty():
-		s += "[color=#6ee07a][b]✔ Il circuito funziona![/b][/color]\n"
+		s += "[color=#1f9d4a][b]✔ Il circuito funziona![/b][/color]\n"
 	if Game.level == "ingegnere" and not errs.is_empty():
-		s += "[color=#ff6b6b][b]✖ La macchina non parte.[/b] Il tester segnala %d problemi.[/color]\n" % errs.size()
-		s += "[color=#ff6b6b]%s[/color]\n" % errs[0]["text"]
+		s += "[color=#d43c3c][b]✖ La macchina non parte.[/b] Il tester segnala %d problemi.[/color]\n" % errs.size()
+		s += "[color=#d43c3c]%s[/color]\n" % errs[0]["text"]
 		return s
 	for e in errs:
-		s += "[color=#ff6b6b]✖ %s[/color]\n" % e["text"]
+		s += "[color=#d43c3c]✖ %s[/color]\n" % e["text"]
 	for w in warns:
-		s += "[color=#ffb347]⚠ %s[/color]\n" % w["text"]
+		s += "[color=#c26a00]⚠ %s[/color]\n" % w["text"]
 	var sens: Array = verify_result.get("sensors", [])
 	for m in sens:
-		s += "[color=#6ee07a]✔ %s attivo[/color]\n" % BL.mounted(build, m)["name"]
+		s += "[color=#1f9d4a]✔ %s attivo[/color]\n" % BL.mounted(build, m)["name"]
 	return s
 
 
 func _fill_body() -> void:
 	_label(left_box, "CARROZZERIA", 18)
 	if BL.chassis(build).is_empty():
-		_label(left_box, "Prima monta un telaio.", 15, Color("ffb347"))
+		_label(left_box, "Prima monta un telaio.", 15, WARN_COL)
 		return
 	for p in BL.parts_in("carrozzeria"):
 		var b := _part_button(p, _mount_direct.bind("body", p["id"]))
@@ -455,7 +499,7 @@ func _fill_body() -> void:
 		var sb := StyleBoxFlat.new()
 		sb.bg_color = col
 		sb.set_corner_radius_all(8)
-		sb.border_color = Color.WHITE if col == Game.body_color else Color(1, 1, 1, 0.2)
+		sb.border_color = INK if col == Game.body_color else Color(0, 0, 0, 0.08)
 		sb.set_border_width_all(3)
 		for st in ["normal", "hover", "pressed"]:
 			sw.add_theme_stylebox_override(st, sb)
@@ -491,8 +535,8 @@ func _fill_analysis() -> void:
 		sb.pressed.connect(func(): analysis.start_bench())
 		left_box.add_child(sb)
 		if sb.disabled:
-			_label(left_box, "Per il banco serve la macchina completa.", 14, Color("ffb347"))
-	_label(left_box, "La pista di prova arriverà con la gara in 3D.", 13, Color("9fb3c8"))
+			_label(left_box, "Per il banco serve la macchina completa.", 14, WARN_COL)
+	_label(left_box, "La pista di prova arriverà con la gara in 3D.", 13, MUTED)
 
 
 # ---------------------------------------------------------------- azioni
@@ -567,7 +611,7 @@ func _pop(mount_id: String) -> void:
 
 
 func _toast(msg: String) -> void:
-	info_text.text = "[color=#ffb347][b]%s[/b][/color]" % msg
+	info_text.text = "[color=#c26a00][b]%s[/b][/color]" % msg
 
 
 func _verify() -> void:
@@ -611,7 +655,7 @@ func _go_race() -> void:
 		s += "Il circuito non funziona: vai al Cablaggio e premi Verifica.\n" if Game.level != "ingegnere" else "Non parte. Prova a capire perché al banco e con il tester.\n"
 	if r["overweight"]:
 		s += "È troppo pesante: %d g su %d g.\n" % [int(r["info"]["weight"]), int(Catalog.WEIGHT_LIMIT)]
-	info_text.text = "[color=#ff6b6b]%s[/color]" % s
+	info_text.text = "[color=#d43c3c]%s[/color]" % s
 
 
 ## Da chiamare dopo ogni modifica della macchina.
@@ -651,7 +695,7 @@ func _update_guide() -> void:
 				s = "[b]Manuale completato![/b]\nLa macchina è pronta. Premi IN GARA, oppure cambia livello in alto per costruire con meno aiuti."
 			else:
 				var st: Dictionary = steps[cur]
-				s = "[color=#9fc3e8]MANUALE · passo %d di %d[/color]\n[b]%s[/b]\n\n%s" % [cur + 1, steps.size(), st["title"], st["why"]]
+				s = "[color=#2a6fb0]MANUALE · passo %d di %d[/color]\n[b]%s[/b]\n\n%s" % [cur + 1, steps.size(), st["title"], st["why"]]
 				if st["tab"] != tab:
 					var gb := Button.new()
 					gb.text = "Vai a %s ►" % st["tab"].capitalize()
@@ -677,12 +721,12 @@ func _update_guide() -> void:
 					selected_part = ""
 					_fill_left()
 		"tecnico":
-			s = "[color=#9fc3e8]CONTROLLI[/color]\n"
+			s = "[color=#2a6fb0]CONTROLLI[/color]\n"
 			for i in steps.size():
 				var st: Dictionary = steps[i]
 				var done := Guide.step_done(st, build, Game.bench_done, verified)
 				var opt: bool = st.get("optional", false)
-				s += "%s %s%s\n" % ["[color=#6ee07a]✔[/color]" if done else ("[color=#8899aa]○[/color]" if opt else "[color=#ff6b6b]✖[/color]"), st["title"], " (facoltativo)" if opt else ""]
+				s += "%s %s%s\n" % ["[color=#1f9d4a]✔[/color]" if done else ("[color=#a0aab5]○[/color]" if opt else "[color=#d43c3c]✖[/color]"), st["title"], " (facoltativo)" if opt else ""]
 			var mb := Button.new()
 			mb.text = "Manuale"
 			mb.theme_type_variation = "CatButton"
@@ -692,7 +736,7 @@ func _update_guide() -> void:
 					info_text.text = "[b]%s[/b]\n%s" % [steps[c]["title"], steps[c]["why"]])
 			guide_buttons.add_child(mb)
 		"ingegnere":
-			s = "[color=#9fc3e8]INGEGNERE[/color]\nNessun aiuto. Costruisci, collega e scopri al banco o con «Verifica circuito» se funziona.\n\n"
+			s = "[color=#2a6fb0]INGEGNERE[/color]\nNessun aiuto. Costruisci, collega e scopri al banco o con «Verifica circuito» se funziona.\n\n"
 			s += "Pezzi montati: %d" % (build["mounts"].size())
 	last_step = cur
 	guide_text.text = s
@@ -715,7 +759,7 @@ func _build_preview(parent: Control) -> void:
 	var env_node := WorldEnvironment.new()
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("1d2b3b")
+	env.background_color = Color("f4f6f9")
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.75, 0.8, 0.88)
 	env.ambient_light_energy = 0.8
@@ -804,7 +848,7 @@ func _show_info() -> void:
 		var p := BL.part(selected_part)
 		s = _spec_bbcode(p)
 		if p["cat"] == "telaio" and not BL.chassis(build).is_empty() and build["mounts"]["chassis"] != selected_part:
-			s += "\n[color=#ffb347]Cambiare telaio smonta tutti i pezzi.[/color]"
+			s += "\n[color=#c26a00]Cambiare telaio smonta tutti i pezzi.[/color]"
 			var b := Button.new()
 			b.text = "Cambia telaio"
 			b.pressed.connect(func():
@@ -813,16 +857,16 @@ func _show_info() -> void:
 				_changed(true))
 			info_buttons.add_child(b)
 		elif p["cat"] != "telaio":
-			s += "\n[color=#6ee07a]Ora tocca un aggancio verde sulla macchina.[/color]"
+			s += "\n[color=#1f9d4a]Ora tocca un aggancio verde sulla macchina.[/color]"
 	elif selected_mount != "":
 		var p := BL.mounted(build, selected_mount)
 		var md := BL.mounts_def(build)
 		var label: String = md[selected_mount]["label"] if md.has(selected_mount) else "Telaio"
-		s = "[color=#9fc3e8]%s[/color]\n" % label + _spec_bbcode(p)
+		s = "[color=#2a6fb0]%s[/color]\n" % label + _spec_bbcode(p)
 		if p.get("cat", "") == "carrozzeria":
 			var fr := float(BL.body_fit(build).get("area_ratio", 1.0))
 			if fr > 1.02:
-				s += "\n[color=#ffb347]La scocca si è alzata/allargata per coprire i pezzi sotto: sezione frontale +%d%%, quindi più resistenza all'aria. Pezzi più bassi o più stretti la fanno tornare snella.[/color]" % roundi((fr - 1.0) * 100.0)
+				s += "\n[color=#c26a00]La scocca si è alzata/allargata per coprire i pezzi sotto: sezione frontale +%d%%, quindi più resistenza all'aria. Pezzi più bassi o più stretti la fanno tornare snella.[/color]" % roundi((fr - 1.0) * 100.0)
 		var b := Button.new()
 		b.text = "Smonta"
 		b.pressed.connect(_unmount.bind(selected_mount))
@@ -875,13 +919,13 @@ func _spec_bbcode(p: Dictionary) -> String:
 			rows = [["Carico", "+%d" % int(p["df"])], ["Resistenza", "%+.2f" % float(p["cd"])]]
 	rows.append(["Peso", "%d g" % int(p["weight"])])
 	for r in rows:
-		s += "[color=#9fb3c8]%s:[/color] %s\n" % [r[0], r[1]]
+		s += "[color=#6b7a8c]%s:[/color] %s\n" % [r[0], r[1]]
 	var terms: Array = p.get("terms", [])
 	if not terms.is_empty():
 		var names := []
 		for tt in terms:
 			names.append(tt["name"])
-		s += "[color=#9fb3c8]Morsetti:[/color] %s\n" % ", ".join(names)
+		s += "[color=#6b7a8c]Morsetti:[/color] %s\n" % ", ".join(names)
 	return s
 
 
@@ -893,7 +937,7 @@ func _build_world() -> void:
 	var env_node := WorldEnvironment.new()
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("0f1a26")
+	env.background_color = Color("e0e8f0")
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.7, 0.75, 0.82)
 	env.ambient_light_energy = 0.75
@@ -913,7 +957,7 @@ func _build_world() -> void:
 	world.add_child(camera)
 	var mat_mesh := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
-	plane.size = Vector2(8, 8)
+	plane.size = Vector2(60, 60)
 	mat_mesh.mesh = plane
 	var sm := ShaderMaterial.new()
 	var sh := Shader.new()
@@ -996,21 +1040,21 @@ func _draw_overlay() -> void:
 			continue
 		match mk[1]:
 			"free":
-				overlay.draw_circle(p, 16 + pulse * 4, Color(0.2, 1, 0.4, 0.3))
-				overlay.draw_arc(p, 16 + pulse * 4, 0, TAU, 24, Color(0.4, 1, 0.5), 3.0)
-				_outlined(font, p + Vector2(-90, -24), md[m]["label"], 180, 14, Color("b9f6ca"))
+				overlay.draw_circle(p, 16 + pulse * 4, Color(0.1, 0.75, 0.3, 0.25))
+				overlay.draw_arc(p, 16 + pulse * 4, 0, TAU, 24, Color(0.1, 0.65, 0.28), 3.0)
+				_outlined(font, p + Vector2(-90, -24), md[m]["label"], 180, 14, Color("157a36"))
 			"replace":
-				overlay.draw_arc(p, 15, 0, TAU, 24, Color("ffb347"), 3.0)
-				_outlined(font, p + Vector2(-90, -22), "Sostituisci", 180, 13, Color("ffb347"))
+				overlay.draw_arc(p, 15, 0, TAU, 24, WARN_COL, 3.0)
+				_outlined(font, p + Vector2(-90, -22), "Sostituisci", 180, 13, WARN_COL)
 			"mounted":
 				var sel := m == selected_mount
-				overlay.draw_circle(p, 7 if not sel else 12, Color(1, 1, 1, 0.55) if not sel else Color("ffd23f"))
+				overlay.draw_circle(p, 7 if not sel else 12, Color(0.16, 0.36, 0.62, 0.75) if not sel else Color("ff8a1f"))
 				if sel:
-					_outlined(font, p + Vector2(-90, -18), md[m]["label"], 180, 14, Color("ffd23f"))
+					_outlined(font, p + Vector2(-90, -18), md[m]["label"], 180, 14, Color("c25e00"))
 
 
 func _outlined(font: Font, pos: Vector2, s: String, w: float, fs: int, col: Color) -> void:
-	overlay.draw_string_outline(font, pos, s, HORIZONTAL_ALIGNMENT_CENTER, w, fs, 5, Color(0, 0, 0, 0.8))
+	overlay.draw_string_outline(font, pos, s, HORIZONTAL_ALIGNMENT_CENTER, w, fs, 6, Color(1, 1, 1, 0.92))
 	overlay.draw_string(font, pos, s, HORIZONTAL_ALIGNMENT_CENTER, w, fs, col)
 
 
