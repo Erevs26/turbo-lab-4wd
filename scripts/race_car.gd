@@ -1,5 +1,6 @@
 extends Node2D
-## Una macchina in gara: fisica semplificata, comandi con ritardo, cervello dei bot.
+## Una macchina in gara: fisica (motore, pendenze, ponti, giro della morte), comandi con ritardo,
+## cambio corsia con lo scorrimento del dito e cervello dei bot.
 
 const Track = preload("res://scripts/track.gd")
 
@@ -7,6 +8,15 @@ enum State { RUN, OUT, FINISHED, BROKEN }
 
 const BRAKE_DECEL := 750.0
 const COAST_DECEL := 220.0
+const GRAV := 520.0          # gravità del gioco (px/s²): rallenta in salita, spinge in discesa
+const MOTOR_K := 1.5
+const LOOP_MOTOR := 0.2
+const BRIDGE_MOTOR := 0.35
+const LOOP_GRAV := 0.5      # nel giro della morte la gravità conta in proporzione alla macchina
+const CLIMB_HELP := 0.7      # quanto il motore aiuta in salita (per le previsioni)
+const REF_LEN := 4700.0      # lunghezza delle piste vecchie: la batteria si adatta alla pista
+const CAR_LEN := 46.0
+const CAR_W := 30.0
 
 var track: Track
 var car_name := ""
@@ -29,6 +39,7 @@ var delay := 0.25
 var out_penalty := 1.6
 var wheel_scale := 1.0
 var wing := "a_none"
+var wob_k := 1.0
 
 # Stato
 var state := State.RUN
@@ -42,20 +53,30 @@ var lap := 0
 var v := 0.0
 var battery := 1.0
 var slip := 0.0
+var wobble := 0.0         # quanto traballa (cambi di corsia, botte): a 1 esce di pista
+var nudge := 0.0          # spinta laterale contro il muro (solo grafica)
+var hop := 0.0            # altezza del balzo della mossa "Salto del falco" (px)
 var airborne := false
 var gauge := 0.0
 var special_t := 0.0
+var special_len := 1.0
 var out_timer := 0.0
 var out_total := 1.0
 var out_dir := Vector2.ZERO
 var out_from := Vector2.ZERO
+var out_y := 0.0
+var out_respawn := -1.0
 var out_count := 0
 var finish_time := -1.0
 var last_msg := ""
 var cheer_cd := 0.0
+var cheer_count := 0
+var cross_cd := 0.0
 var boosting := false     # per la grafica: turbo acceso
 var braking := false      # per la grafica: luci di stop
 var accel_now := 0.0      # accelerazione dell'ultimo passo (px/s²), per l'assetto
+var _last_i := 0
+var stall_t := 0.0
 
 # Guasti ed effetti elettrici (dai consigli del meccanico)
 var fx: Dictionary = {}
@@ -65,7 +86,7 @@ var motor_wear := 0.0
 var esc_wear := 0.0
 var glitch_t := 0.0
 var glitch_cd := 6.0
-var alert := ""          # messaggio da mostrare subito (guasti)
+var alert := ""          # messaggio da mostrare subito (guasti, botte)
 var events := {}         # cosa è successo, per il commento del meccanico
 
 var history: Array = []
@@ -87,8 +108,9 @@ func setup(p_track: Track, p_eq: Dictionary, info: Dictionary) -> void:
 	grip_k = 520.0 + 8.5 * stats["grip"]
 	stab_v = 300.0 + 3.8 * stats["stab"]
 	# una carica dura una gara intera; le batterie migliori arrivano con più margine
-	capacity = 55.0 + 1.1 * stats["autonomy"]
+	capacity = (55.0 + 1.1 * stats["autonomy"]) * maxf(1.0, track.length / REF_LEN)
 	delay = 0.42 - 0.0034 * stats["react"]
+	wob_k = clampf(1.15 - 0.006 * float(stats["stab"]), 0.5, 1.2)
 	fx = info.get("effects", {})
 	if float(fx.get("chip_glitch", 0.0)) > 0.0:
 		delay += 0.1 * float(fx["chip_glitch"])
@@ -113,6 +135,66 @@ func lane_int() -> int:
 	return clampi(roundi(lane), 0, 2)
 
 
+func lateral() -> float:
+	return track.lane_offset(lane)
+
+
+# ---------------------------------------------------------------- limiti di ponti e giro della morte
+
+func _special(st: String) -> bool:
+	return special_t > 0.0 and style == st
+
+
+## Sotto questa velocità in cima al ponte la macchina non ce la fa e cade.
+func bridge_lo() -> float:
+	return (60.0 + 0.25 * vmax) * (0.6 if _special("montagna") else 1.0)
+
+
+## Sopra questa velocità in cima al ponte la macchina decolla e vola giù.
+func bridge_hi() -> float:
+	return (110.0 + 0.55 * stab_v) * (1.5 if _special("montagna") else 1.0)
+
+
+## Velocità minima in cima al giro della morte.
+func loop_need() -> float:
+	return 0.45 * vmax * (0.6 if _special("montagna") else 1.0)
+
+
+## Quanto pesa la gravità nel giro della morte: così ogni macchina deve entrarci a circa
+## l'80% della sua velocità massima, che sia lenta o veloce.
+func _loop_g() -> float:
+	return LOOP_GRAV * pow(vmax / 450.0, 2.0)
+
+
+## Velocità con cui entrare nel giro della morte per arrivare in cima abbastanza veloci.
+func loop_entry() -> float:
+	return sqrt(loop_need() * loop_need() + 4.0 * GRAV * _loop_g() * Track.LOOP_R)
+
+
+func jump_limit() -> float:
+	return stab_v * (1.6 if _special("montagna") else 1.0)
+
+
+## Velocità prevista in cima a una salita alta climb px (il motore aiuta un po').
+static func predict(v0: float, climb: float) -> float:
+	return sqrt(maxf(0.0, v0 * v0 - 2.0 * GRAV * maxf(climb, 0.0) * CLIMB_HELP))
+
+
+static func entry_for(v_top: float, climb: float) -> float:
+	return sqrt(v_top * v_top + 2.0 * GRAV * maxf(climb, 0.0) * CLIMB_HELP)
+
+
+func special_color() -> Color:
+	match style:
+		"freccia":
+			return Color("6fd3ff")
+		"artiglio":
+			return Color("ff5a3c")
+		"montagna":
+			return Color("7dff8a")
+	return Color("ffd23f")
+
+
 # ---------------------------------------------------------------- comandi
 
 func push_input(now: float, boost: bool, brake: bool) -> void:
@@ -132,14 +214,20 @@ func _delayed_cmd(now: float) -> Array:
 	return res
 
 
+## Cambio corsia (dito che scorre a destra o sinistra). Si può chiedere sempre,
+## ma dove ci sono i muri la macchina ci sbatte contro e traballa.
 func request_lane(dir: int) -> void:
 	lane_req = dir
 
 
-func cheer() -> void:
-	if cheer_cd <= 0.0 and state == State.RUN:
-		gauge = minf(1.0, gauge + 0.06)
-		cheer_cd = 0.12
+## Tifo: ogni tocco carica la mossa speciale. Vero se il tocco è stato contato.
+func cheer() -> bool:
+	if cheer_cd <= 0.0 and state == State.RUN and gauge < 1.0:
+		gauge = minf(1.0, gauge + 0.07)
+		cheer_cd = 0.18
+		cheer_count += 1
+		return true
+	return false
 
 
 func use_special() -> bool:
@@ -152,11 +240,13 @@ func use_special() -> bool:
 		"artiglio":
 			special_t = 4.0
 		"montagna":
-			special_t = 5.0
+			special_t = 4.0
 		"maratona":
 			battery = minf(1.0, battery + 0.25)
-			special_t = 1.2
+			special_t = 4.0
+	special_len = special_t
 	last_msg = Game.STYLES[style]["special"] + "!"
+	events["special"] = int(events.get("special", 0)) + 1
 	return true
 
 
@@ -164,18 +254,22 @@ func use_special() -> bool:
 
 func sim(dt: float, now: float, cars: Array) -> void:
 	cheer_cd -= dt
+	cross_cd -= dt
 	special_t = maxf(0.0, special_t - dt)
+	nudge = move_toward(nudge, 0.0, dt * 6.0)
+	wobble = maxf(0.0, wobble - dt * 0.5)
+	# balzo del falco: nel primo secondo della mossa
+	var since := special_len - special_t
+	hop = 60.0 * sin(PI * since / 1.0) if _special("montagna") and since < 1.0 else 0.0
 	if state != State.RUN:
 		boosting = false
 		braking = state == State.BROKEN
 		accel_now = 0.0
+		hop = 0.0
 	if state == State.OUT:
 		out_timer -= dt
 		if out_timer <= 0.0:
-			state = State.RUN
-			v = 0.0
-			slip = 0.0
-			airborne = false
+			_respawn(cars)
 		return
 	if state == State.BROKEN:
 		v = move_toward(v, 0.0, 260.0 * dt)
@@ -186,62 +280,75 @@ func sim(dt: float, now: float, cars: Array) -> void:
 		_advance(v * dt)
 		return
 
-	gauge = minf(1.0, gauge + dt * (0.025 if is_player and not use_brain else 0.05))
+	gauge = minf(1.0, gauge + dt * (0.012 if is_player and not use_brain else 0.022))
 	var cmd := _delayed_cmd(now)
 	var boost: bool = cmd[0] and battery > 0.02
 	var brake: bool = cmd[1]
 	var v_before := v
 	var i := floori(idx) % track.n
 	var zone := track.zone_at(i)
+	var sl := track.slope_at(i)
 
-	# Velocità obiettivo
+	# Velocità a cui il motore vuole arrivare
 	var sag_lvl := 0.5 if float(fx.get("sag", 0.0)) > 1.0 else 0.3
 	var bf := 0.68 + 0.32 * clampf(battery / sag_lvl, 0.0, 1.0)
 	bf *= _faults(dt, boost)
 	var target := vmax * bf
 	if boost:
 		target *= 1.17
-	var sprint := special_t > 0.0 and style == "freccia"
+	var sprint := _special("freccia")
 	if sprint:
 		target *= 1.25
-	if zone == Track.Zone.UP:
-		target *= 0.62 + 0.004 * float(stats["accel"])
-	elif zone == Track.Zone.DOWN:
-		target *= 1.12
+	if _special("maratona"):
+		target *= 1.1
 	if _in_slipstream(cars):
 		target *= 1.06
+	target = maxf(target, 1.0)
 
 	if airborne:
 		v = move_toward(v, 0.0, 30.0 * dt)
 	elif brake:
-		v = maxf(60.0, v - BRAKE_DECEL * dt)
-	elif v < target:
-		var a := acc * (1.3 if boost else 1.0) * (1.6 if sprint else 1.0)
-		a *= 1.0 - 0.6 * clampf(v / target, 0.0, 1.0)
-		v = minf(target, v + a * dt)
+		v = maxf(60.0 if sl < 0.05 else 0.0, v - BRAKE_DECEL * dt)
 	else:
-		v = move_toward(v, target, COAST_DECEL * dt)
+		# motore elettrico: spinge tanto da fermo e sempre meno avvicinandosi alla sua velocità
+		var a := acc * MOTOR_K * (1.3 if boost else 1.0) * (1.6 if sprint else 1.0)
+		if zone == Track.Zone.LOOP:
+			a *= LOOP_MOTOR   # in verticale le ruote spingono meno
+		elif zone == Track.Zone.BRIDGE and sl > 0.0:
+			a *= BRIDGE_MOTOR   # rampa del ponte: serve lo slancio
+		v += maxf(a * (1.0 - v / target), -COAST_DECEL) * dt
+	# pendenza: in salita la gravità frena, in discesa spinge
+	if not airborne:
+		v -= GRAV * sl * dt * (_loop_g() if zone == Track.Zone.LOOP else 1.0)
+	v = maxf(v, 0.0)
 
 	boosting = (boost or sprint) and not airborne
 	braking = brake
 	accel_now = lerpf(accel_now, (v - v_before) / maxf(dt, 0.0001), 0.2)
 
 	# Batteria
-	var use := draw_mult * (1.8 if boost else 1.0) * (0.35 + 0.65 * v / vmax)
-	battery = maxf(0.0, battery - dt * use / capacity)
+	if not _special("maratona"):
+		var use := draw_mult * (1.8 if boost else 1.0) * (0.35 + 0.65 * v / vmax)
+		battery = maxf(0.0, battery - dt * use / capacity)
+
+	# In salita troppo piano: la macchina si ferma e torna giù
+	stall_t = stall_t + dt if (v < 6.0 and sl > 0.08 and not airborne and not brake) else 0.0
+	if stall_t > 0.7:
+		_course_out("Troppo piano: non ce l'hai fatta a salire!", "out_slow", _feature_end(i))
+		return
 
 	# Curve: oltre il limite la macchina slitta e può volare fuori
 	if not airborne:
 		var r := track.radius_at(lane, i)
-		var lim := sqrt(grip_k * r)
-		if special_t > 0.0 and style == "artiglio":
+		var lim := sqrt(grip_k * r) * (1.0 - 0.25 * minf(wobble, 1.0))
+		if _special("artiglio"):
 			lim *= 1.6
 		var ex := v / lim - 1.0
 		if ex > 0.0:
 			slip += ex * dt * 16.0
 			v -= v * ex * dt * 1.2
 			if slip >= 1.0:
-				_course_out("Troppo veloce in curva!")
+				_course_out("Troppo veloce in curva!", "out_curve")
 				return
 		else:
 			slip = maxf(0.0, slip - dt * 2.0)
@@ -251,69 +358,149 @@ func sim(dt: float, now: float, cars: Array) -> void:
 		airborne = true
 	elif zone != Track.Zone.JUMP and airborne:
 		airborne = false
-		var limit := stab_v * (1.6 if special_t > 0.0 and style == "montagna" else 1.0)
+		var limit := jump_limit()
 		if v > limit:
-			_course_out("Atterraggio sbagliato!")
+			_course_out("Atterraggio sbagliato!", "out_jump")
 			return
+		if v > limit * 0.85:
+			wobble += 0.25 * wob_k
+
+	# Cime di ponti e giri della morte: si controlla la velocità quando ci si passa sopra
+	var crossed := posmod(i - _last_i, track.n)
+	if crossed < 40:
+		for m in range(1, crossed + 1):
+			var j := posmod(_last_i + m, track.n)
+			var cr := track.crest[j]
+			if cr == 1:
+				if v < bridge_lo():
+					_course_out("Troppo piano sul ponte: sei caduto giù!", "out_bridge_slow", _feature_end(j))
+					return
+				if v > bridge_hi():
+					_course_out("Troppo forte sul ponte: sei volato via!", "out_bridge_fast", _feature_end(j))
+					return
+			elif cr == 2:
+				if v < loop_need():
+					_course_out("Troppo piano nel giro della morte: sei caduto!", "out_loop", _feature_end(j))
+					return
+	_last_i = i
 
 	# Cambio corsia
-	if zone == Track.Zone.CHANGER and lane_change_start < 0.0 and lane_req != 0:
-		var tl := clampi(lane_int() + lane_req, 0, 2)
-		if tl != lane_int():
+	if lane_req != 0:
+		var dir := lane_req
+		lane_req = 0
+		var tl := lane_int() + dir
+		if lane_change_start >= 0.0:
+			# cambiare di nuovo mentre si sta già cambiando fa traballare tanto
+			wobble += 0.35 * wob_k
+			_bump_msg("Troppi cambi di corsia!")
+		elif zone == Track.Zone.CHANGER and track.has_walls(i) == false and tl >= 0 and tl <= 2 and hop <= 0.0:
 			lane_from = lane
 			lane_target = tl
 			lane_change_start = progress()
-		lane_req = 0
+			wobble += 0.28 * wob_k * (0.3 if _special("artiglio") else 1.0)
+		elif hop <= 0.0:
+			# c'è il muro: botta, rallenta e traballa
+			v *= 0.88
+			wobble += 0.5 * wob_k * (0.3 if _special("artiglio") else 1.0)
+			nudge = float(dir)
+			events["wall"] = int(events.get("wall", 0)) + 1
+			_bump_msg("Hai sbattuto contro il muro!")
 	if lane_change_start >= 0.0:
 		var p := clampf((progress() - lane_change_start) / 26.0, 0.0, 1.0)
 		lane = lerpf(lane_from, float(lane_target), p)
 		if p >= 1.0:
 			lane = lane_target
 			lane_change_start = -1.0
-	if zone == Track.Zone.NONE and track.zone_at(i - 1) == Track.Zone.CHANGER:
-		lane_req = 0
 
-	# Macchina davanti nella stessa corsia: si resta dietro
-	for c in cars:
-		if c == self or c.state != State.RUN:
-			continue
-		if absf(c.lane - lane) < 0.7:
-			var gap: float = fposmod(c.progress() - progress() + track.n * 0.5, track.n) - track.n * 0.5
-			if gap > 0.0 and gap < 9.5 and v > c.v:
-				v = c.v * 0.97
+	# Troppo traballante: esce di pista
+	if wobble >= 1.0:
+		_course_out("Hai perso la stabilità!", "out_wobble")
+		return
+
+	# Macchina davanti nella stessa corsia: si resta dietro (la mossa del falco ci salta sopra)
+	if hop <= 0.0:
+		for c in cars:
+			if c == self or c.state == State.OUT or c.hop > 0.0:
+				continue
+			if absf(c.lateral() - lateral()) < CAR_W:
+				var gap: float = fposmod(c.progress() - progress() + track.n * 0.5, track.n) - track.n * 0.5
+				if gap > 0.0 and gap < 9.5 and v > c.v:
+					v = lerpf(v, c.v * 0.97, 0.5)
 
 	_advance(v * dt)
 
 
+func _bump_msg(m: String) -> void:
+	if is_player:
+		alert = m
+
+
+## Dove riprendere dopo una caduta da un ponte o dal giro della morte: subito dopo.
+func _feature_end(j: int) -> float:
+	for ft in track.features:
+		var s: int = ft["start"]
+		var e: int = ft["end"]
+		var inside := posmod(j - s, track.n) <= posmod(e - s, track.n)
+		if inside:
+			return float(posmod(e + 6, track.n))
+	return -1.0
+
+
 ## Rischio di uscire di pista (0 = tranquillo, 1 = sta per volare fuori).
-## Conta lo slittamento in corso e le curve o i salti davanti affrontati troppo veloci
+## Conta lo slittamento, quanto traballa e le curve, i salti e i ponti davanti affrontati troppo veloci
 ## rispetto a quanto si riesce ancora a frenare (compreso il ritardo dei comandi).
 func risk() -> float:
 	if state != State.RUN:
 		return 0.0
-	var r := clampf(slip, 0.0, 1.0)
+	var r := maxf(clampf(slip, 0.0, 1.0), clampf(wobble, 0.0, 1.0) * 0.95)
 	if airborne:
-		var limit := stab_v * (1.6 if special_t > 0.0 and style == "montagna" else 1.0)
-		return maxf(r, clampf((v / limit - 0.85) / 0.25, 0.0, 1.0))
+		return maxf(r, clampf((v / jump_limit() - 0.85) / 0.25, 0.0, 1.0))
 	var i := floori(idx)
 	var react := v * delay
 	var look := int((v * v / (2.0 * BRAKE_DECEL) + react + 60.0) / Track.STEP)
-	for k in range(0, look + 1, 2):
+	var dist := -react
+	for k in range(0, look + 1):
 		var j := i + k
-		var dist := maxf(k * Track.STEP - react, 0.0)
+		if k > 0:
+			dist += track.seg_len(lane, j - 1)
+		if k % 2 == 1:
+			continue
+		var dd := maxf(dist, 0.0)
 		var rad := track.radius_at(lane, j)
 		if rad < 3000.0:
-			var lim := sqrt(grip_k * rad)
-			if special_t > 0.0 and style == "artiglio":
+			var lim := sqrt(grip_k * rad) * (1.0 - 0.25 * minf(wobble, 1.0))
+			if _special("artiglio"):
 				lim *= 1.6
-			var reach := sqrt(lim * lim + 2.0 * BRAKE_DECEL * dist)
+			var reach := sqrt(lim * lim + 2.0 * BRAKE_DECEL * dd)
 			r = maxf(r, clampf((v / reach - 0.85) / 0.25, 0.0, 1.0))
 		if track.zone_at(j) == Track.Zone.JUMP:
-			var sv := stab_v * (1.6 if special_t > 0.0 and style == "montagna" else 1.0)
-			var reach_j := sqrt(sv * sv + 2.0 * BRAKE_DECEL * dist)
+			var sv := jump_limit()
+			var reach_j := sqrt(sv * sv + 2.0 * BRAKE_DECEL * dd)
 			r = maxf(r, clampf((v / reach_j - 0.85) / 0.25, 0.0, 1.0))
 			break
+	var ft := track.next_feature(i, 140)
+	if not ft.is_empty() and ft["type"] == Track.Zone.BRIDGE:
+		var dd := maxf(track.dist_px(i, ft["dist"], lane) - react, 0.0)
+		var vmax_in := entry_for(bridge_hi(), ft["climb"])
+		var reach_b := sqrt(vmax_in * vmax_in + 2.0 * BRAKE_DECEL * dd)
+		r = maxf(r, clampf((v / reach_b - 0.85) / 0.25, 0.0, 1.0))
 	return r
+
+
+## Quanto si è troppo lenti per il prossimo ponte o giro della morte (0 = va bene, 1 = cadrai).
+func slow_warning() -> float:
+	if state != State.RUN or airborne:
+		return 0.0
+	var i := floori(idx)
+	var ft := track.next_feature(i, 120)
+	if ft.is_empty():
+		return 0.0
+	var need := bridge_lo()
+	var pv := predict(v, ft["climb"])
+	if ft["type"] == Track.Zone.LOOP:
+		need = loop_need()
+		pv = sqrt(maxf(0.0, v * v - 2.0 * GRAV * _loop_g() * maxf(ft["climb"], 0.0)))
+	return clampf((need * 1.15 - pv) / (need * 0.4), 0.0, 1.0)
 
 
 ## Guasti elettrici: restituisce quanta potenza arriva al motore (1 = tutta).
@@ -339,13 +526,13 @@ func _faults(dt: float, boost: bool) -> float:
 	# troppa tensione: motore o scheda si consumano e possono bruciarsi
 	var mb: float = fx.get("motor_burn", 0.0)
 	if mb > 0.0:
-		motor_wear += dt * mb * 0.08 * load * (2.0 if boost else 1.0)
+		motor_wear += dt * mb * 0.08 * load * (2.0 if boost else 1.0) * REF_LEN / maxf(track.length, REF_LEN)
 		if motor_wear >= 1.0:
 			_break("motor", "MOTORE BRUCIATO!")
 			return 0.0
 	var eb: float = fx.get("esc_burn", 0.0)
 	if eb > 0.0:
-		esc_wear += dt * eb * 0.13 * load * (2.0 if boost else 1.0)
+		esc_wear += dt * eb * 0.13 * load * (2.0 if boost else 1.0) * REF_LEN / maxf(track.length, REF_LEN)
 		if esc_wear >= 1.0:
 			_break("esc", "SCHEDA BRUCIATA!")
 			return 0.0
@@ -392,21 +579,20 @@ func _in_slipstream(cars: Array) -> bool:
 	for c in cars:
 		if c == self or c.state != State.RUN:
 			continue
-		if absf(c.lane - lane) < 0.5:
+		if absf(c.lateral() - lateral()) < CAR_W:
 			var gap: float = fposmod(c.progress() - progress(), track.n)
 			if gap > 9.5 and gap < 18.0:
 				return true
 	return false
 
 
-func _course_out(msg: String) -> void:
+func _course_out(msg: String, ev: String, respawn := -1.0) -> void:
 	state = State.OUT
 	out_count += 1
 	out_total = 1.0
 	out_timer = out_penalty
 	last_msg = msg
-	var ek := "out_jump" if msg.begins_with("Atterraggio") else "out_curve"
-	events[ek] = int(events.get(ek, 0)) + 1
+	events[ev] = int(events.get(ev, 0)) + 1
 	var i := floori(idx) % track.n
 	var fwd := Vector2.from_angle(track.angle_at(idx))
 	var side := -track.normals[i] * track.curv_sign[i]
@@ -414,10 +600,44 @@ func _course_out(msg: String) -> void:
 		side = track.normals[i] * (1.0 if randf() > 0.5 else -1.0)
 	out_dir = (fwd * 0.8 + side * 0.9).normalized()
 	out_from = track.pos_at(lane, idx)
+	out_y = track.pos3_at(idx, lateral()).y
+	out_respawn = respawn
 	slip = 0.0
+	wobble = 0.0
 	airborne = false
 	lane_change_start = -1.0
 	lane = lane_int()
+
+
+## Rientra in pista dopo un'uscita, in un posto libero (o aspetta un attimo).
+func _respawn(cars: Array) -> void:
+	if out_respawn >= 0.0:
+		var old := idx
+		idx = out_respawn
+		if idx < old:
+			lap += 1
+		out_respawn = -1.0
+	_last_i = floori(idx) % track.n
+	var order := [lane_int(), 1, 0, 2]
+	for L in order:
+		var free := true
+		for c in cars:
+			if c == self or c.state == State.OUT:
+				continue
+			if absf(c.lateral() - track.lane_offset(float(L))) < CAR_W:
+				var gap: float = fposmod(c.progress() - progress() + track.n * 0.5, track.n) - track.n * 0.5
+				if absf(gap) < 14.0:
+					free = false
+					break
+		if free:
+			lane = float(L)
+			lane_target = L
+			state = State.RUN
+			v = 0.0
+			slip = 0.0
+			airborne = false
+			return
+	out_timer = 0.25
 
 
 # ---------------------------------------------------------------- cervello (bot e pilota automatico)
@@ -436,13 +656,16 @@ func think(now: float, cars: Array) -> void:
 	var look := int((v * v / (2.0 * BRAKE_DECEL) + reaction + 80.0) / Track.STEP)
 	var want_brake := false
 	var curve_soon := false
-	for k in range(1, look + 1, 2):
+	var dist := -reaction
+	for k in range(1, look + 1):
 		var j := i + k
-		var dist := k * Track.STEP - reaction
+		dist += track.seg_len(lane, j - 1)
+		if k % 2 == 0:
+			continue
 		var r := track.radius_at(lane, j)
 		if r < 3000.0:
-			var lim := sqrt(grip_k * r) * margin
-			if style == "artiglio" and special_t > 0.5:
+			var lim := sqrt(grip_k * r) * margin * (1.0 - 0.25 * minf(wobble, 1.0))
+			if _special("artiglio"):
 				lim *= 1.5
 			if lim < vmax * 1.2:
 				curve_soon = true
@@ -450,7 +673,7 @@ func think(now: float, cars: Array) -> void:
 				want_brake = true
 				break
 		if track.zone_at(j) == Track.Zone.JUMP and not airborne:
-			var sv := stab_v * margin * (1.5 if style == "montagna" and special_t > 0.5 else 1.0)
+			var sv := jump_limit() * margin
 			curve_soon = true  # niente spinta prima di un salto
 			if v > sv and (v * v - sv * sv) / (2.0 * BRAKE_DECEL) >= dist:
 				want_brake = true
@@ -459,15 +682,37 @@ func think(now: float, cars: Array) -> void:
 	var r_now := track.radius_at(lane, i)
 	if v > sqrt(grip_k * r_now) * margin * 1.02:
 		want_brake = true
+	# Ponti e giri della morte: né troppo piano né troppo forte
+	var need_speed := false
+	var ft := track.next_feature(i, 150)
+	if not ft.is_empty():
+		var climb: float = ft["climb"]
+		var dd := track.dist_px(i, ft["dist"], lane) - reaction
+		if ft["type"] == Track.Zone.BRIDGE:
+			var v_in_max := entry_for(bridge_hi() * (margin - 0.06), climb)
+			var v_in_min := entry_for(bridge_lo() * 1.2, climb)
+			if v > v_in_max and (v * v - v_in_max * v_in_max) / (2.0 * BRAKE_DECEL) >= dd:
+				want_brake = true
+			if v < v_in_min:
+				need_speed = true
+				want_brake = false
+			curve_soon = curve_soon or v > v_in_max * 0.97
+		else:
+			var v_top := loop_need() * 1.2
+			var v_in_min := sqrt(v_top * v_top + 2.0 * GRAV * _loop_g() * maxf(climb, 0.0))
+			if v < v_in_min * 1.05:
+				need_speed = true
+			want_brake = false
 	var reserve: float = {"aggressivo": 0.08, "prudente": 0.45, "tecnico": 0.25}[personality]
 	var boost := not want_brake and not curve_soon and battery > reserve and not airborne
-	if personality == "prudente" and slip > 0.0:
+	if need_speed and battery > 0.03 and not airborne:
+		boost = true
+	if personality == "prudente" and slip > 0.0 and not need_speed:
 		boost = false
 	push_input(now, boost, want_brake)
 
-	# Cambio corsia: una scelta per giro
-	var to_changer := track.next_zone(i, Track.Zone.CHANGER, 60)
-	if to_changer >= 0 and brain_lane_done != lap:
+	# Cambio corsia: una scelta per giro, solo dove non ci sono i muri
+	if track.zone_at(i) == Track.Zone.CHANGER and brain_lane_done != lap and lane_change_start < 0.0 and wobble < 0.4:
 		brain_lane_done = lap
 		var want := lane_int()
 		match personality:
@@ -478,7 +723,11 @@ func think(now: float, cars: Array) -> void:
 			"prudente":
 				want = 1
 		if want != lane_int():
-			request_lane(signi(want - lane_int()))
+			var dir := signi(want - lane_int())
+			if _lane_busy(lane_int() + dir, cars):
+				brain_lane_done = -1   # occupata: riprova tra poco
+			else:
+				request_lane(dir)
 
 	# Mossa speciale
 	if gauge >= 1.0:
@@ -489,15 +738,14 @@ func think(now: float, cars: Array) -> void:
 			"artiglio":
 				use = curve_soon
 			"montagna":
-				var tj := track.next_zone(i, Track.Zone.JUMP, 70)
-				use = tj >= 0 and tj < 60
+				use = not ft.is_empty() and ft["dist"] < 60
 			"maratona":
 				use = battery < 0.45
 		if use:
 			use_special()
 
 
-# ---------------------------------------------------------------- disegno
+# ---------------------------------------------------------------- disegno (vista dall'alto, usata solo per le uscite)
 
 func update_visual() -> void:
 	if state == State.OUT:
@@ -505,51 +753,18 @@ func update_visual() -> void:
 		var fly := minf(p * 2.5, 1.0)
 		position = out_from + out_dir * 150.0 * (1.0 - pow(1.0 - fly, 2.0))
 		rotation += 0.35
-		scale = Vector2.ONE * (1.0 + sin(fly * PI) * 0.6)
-		modulate.a = 1.0 if p < 0.7 else 0.4 + 0.6 * sin(p * 40.0)
 	else:
 		position = track.pos_at(lane, idx)
 		rotation = track.angle_at(idx)
-		scale = Vector2.ONE * (1.35 if airborne else 1.0)
-		modulate.a = 1.0
-	queue_redraw()
 
 
-func _draw() -> void:
-	var lift := 10.0 if airborne else 3.0
-	# Ombra
-	draw_rect(Rect2(-21 + lift * 0.3, -12 + lift, 42, 24), Color(0, 0, 0, 0.3))
-	# Aura della mossa speciale
-	if special_t > 0.0:
-		draw_circle(Vector2.ZERO, 30, Color(1, 0.85, 0.2, 0.25))
-	# Ruote
-	var wl := 11.0 * wheel_scale
-	var ww := 6.0 * wheel_scale
-	for x in [-12.0, 12.0]:
-		for y in [-12.0, 12.0]:
-			draw_rect(Rect2(x - wl * 0.5, y - ww * 0.5 + signf(y) * 1.5, wl, ww), Color("151515"))
-	# Rullini
-	for x in [-22.0, 21.0]:
-		for y in [-13.0, 13.0]:
-			draw_circle(Vector2(x, y), 2.5, Color("dddddd"))
-	# Carrozzeria
-	var body := PackedVector2Array([
-		Vector2(24, 0), Vector2(16, -8), Vector2(-14, -10), Vector2(-20, -8),
-		Vector2(-20, 8), Vector2(-14, 10), Vector2(16, 8)])
-	draw_colored_polygon(body, color)
-	draw_polyline(body + PackedVector2Array([body[0]]), color.darkened(0.4), 1.5)
-	draw_rect(Rect2(-6, -5, 12, 10), Color("101820"))
-	# Alettone
-	match wing:
-		"a_small":
-			draw_rect(Rect2(-22, -9, 5, 18), color.darkened(0.45))
-		"a_big":
-			draw_rect(Rect2(-24, -12, 7, 24), color.darkened(0.45))
-		"a_low":
-			draw_rect(Rect2(-19, -7, 4, 14), color.darkened(0.3))
-	# Scintille quando slitta
-	if slip > 0.25 and state == State.RUN:
-		for k in 3:
-			draw_circle(Vector2(randf_range(-18, 18), randf_range(-14, 14)), 2.0, Color(1, 0.6, 0.1, 0.9))
-	if is_player:
-		draw_arc(Vector2.ZERO, 28, 0, TAU, 24, Color(1, 1, 1, 0.5), 2.0)
+## Vero se nella corsia L, accanto alla macchina, ce n'è già un'altra.
+func _lane_busy(L: int, cars: Array) -> bool:
+	for c in cars:
+		if c == self or c.state == State.OUT:
+			continue
+		if absf(c.lateral() - track.lane_offset(float(L))) < CAR_W:
+			var gap: float = fposmod(c.progress() - progress() + track.n * 0.5, track.n) - track.n * 0.5
+			if absf(gap) < 12.0:
+				return true
+	return false

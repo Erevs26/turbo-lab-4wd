@@ -16,10 +16,14 @@ const STAT_NAMES := {
 	"rob": "Robustezza",
 }
 const STYLES := {
-	"freccia": {"name": "Freccia", "special": "SILURO", "desc": "Velocità pura sui rettilinei"},
-	"artiglio": {"name": "Artiglio", "special": "PRESA", "desc": "Re delle curve"},
-	"montagna": {"name": "Montagna", "special": "VOLO", "desc": "Stabile su salti e salite"},
-	"maratona": {"name": "Maratona", "special": "SECONDA CARICA", "desc": "Non si scarica mai"},
+	"freccia": {"name": "Freccia", "special": "SCIA FULMINE", "desc": "Velocità pura sui rettilinei",
+		"move": "Scatto lampo: velocissima per 3 secondi"},
+	"artiglio": {"name": "Artiglio", "special": "MORSA", "desc": "Re delle curve",
+		"move": "Le gomme si aggrappano: curve a tutta per 4 secondi"},
+	"montagna": {"name": "Montagna", "special": "SALTO DEL FALCO", "desc": "Stabile su salti, ponti e salite",
+		"move": "Balzo sopra le altre macchine, poi ponti e giri sicuri"},
+	"maratona": {"name": "Maratona", "special": "SECONDA CARICA", "desc": "Non si scarica mai",
+		"move": "Batteria ricaricata e niente consumo per 4 secondi"},
 }
 const LEVELS := {
 	"apprendista": {"name": "Apprendista", "desc": "Manuale guidato passo per passo"},

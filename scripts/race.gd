@@ -11,6 +11,7 @@ const Music = preload("res://scripts/music.gd")
 const Mechanic = preload("res://scripts/mechanic.gd")
 const MechBuddy = preload("res://scripts/mech_buddy.gd")
 const Modes = preload("res://scripts/modes.gd")
+const Sfx = preload("res://scripts/sfx.gd")
 
 const LAPS := 3
 const REWARDS := [300, 200, 120, 60]
@@ -55,8 +56,10 @@ var btn_boost: HudButton
 var btn_brake: HudButton
 var btn_cheer: HudButton
 var btn_special: HudButton
-var btn_left: HudButton
-var btn_right: HudButton
+var sign_label: Label
+var sfx: Node
+var pops: Array = []
+var touches := {}
 
 
 func _ready() -> void:
@@ -75,6 +78,12 @@ func _ready() -> void:
 	track.build(track_def)
 	add_child(track)
 	_spawn_cars()
+	# solo per le foto di prova: -- --start-at=campione (sposta tutte le macchine avanti)
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--start-at="):
+			for c in cars:
+				c.idx = fposmod(c.idx + float(a.substr(11)), track.n)
+				c._last_i = floori(c.idx)
 	# La simulazione usa la pista 2D; si vede la versione 3D
 	track.visible = false
 	for c in cars:
@@ -159,9 +168,9 @@ func _physics_process(delta: float) -> void:
 		if Input.is_action_just_pressed("lane_right"):
 			player.request_lane(1)
 		if Input.is_action_just_pressed("cheer"):
-			player.cheer()
+			_do_cheer()
 		if Input.is_action_just_pressed("special"):
-			player.use_special()
+			_do_special()
 	for c in cars:
 		if c.use_brain:
 			c.think(t, cars)
@@ -170,22 +179,26 @@ func _physics_process(delta: float) -> void:
 		c.sim(delta, t, cars)
 		if c == player:
 			if c.alert != "":
-				_show_msg(c.alert, 2.2)
+				var long_msg: bool = c.state == RaceCar.State.BROKEN or c.alert.contains("\n")
+				_show_msg(c.alert, 2.2 if long_msg else 1.1)
 				c.alert = ""
 				if c.state == RaceCar.State.BROKEN and end_timer < 0.0:
 					end_timer = 4.0
 			if not was_out and c.state == RaceCar.State.OUT:
-				_show_msg("FUORI PISTA!\n" + c.last_msg, 1.5)
-			elif c.last_msg.ends_with("!") and c.state == RaceCar.State.RUN and c.special_t > 0.0 and msg_timer <= 0.0:
-				_show_msg(c.last_msg, 1.2)
-				c.last_msg = ""
+				_show_msg("FUORI PISTA!\n" + c.last_msg, 1.8)
 		if c.state != RaceCar.State.FINISHED and c.state != RaceCar.State.BROKEN and c.lap >= LAPS:
 			c.state = RaceCar.State.FINISHED
 			c.finish_time = t
 			finish_order.append(c)
 			if c == player:
 				_show_msg("TRAGUARDO! %d°" % finish_order.size(), 3.0)
-				end_timer = 5.0
+				end_timer = 9.0
+	_collisions()
+	if autoplay and OS.get_cmdline_user_args().has("--debug-race") and int(t * 60.0) % 300 == 0:
+		for c in cars:
+			print("t=%.0f %s giro %d idx %.0f v %.0f stato %d uscite %d batt %.2f wob %.2f %s" % [t, c.car_name, c.lap, c.idx, c.v, c.state, c.out_count, c.battery, c.wobble, c.last_msg])
+	if autoplay and t > 400.0 and end_timer < 0.0:
+		end_timer = 0.01
 	if end_timer > 0.0:
 		end_timer -= delta
 		if end_timer <= 0.0 or finish_order.size() == cars.size():
@@ -196,6 +209,69 @@ func _physics_process(delta: float) -> void:
 func _show_msg(text: String, dur: float) -> void:
 	msg_label.text = text
 	msg_timer = dur
+
+
+## Cambio corsia: si fa scorrere il dito a destra o a sinistra (in qualsiasi punto libero dello schermo).
+func _input(event: InputEvent) -> void:
+	if phase == 2 or player == null or player.use_brain:
+		return
+	if event is InputEventScreenTouch:
+		if event.pressed:
+			if not _on_button(event.position):
+				touches[event.index] = {"start": event.position, "done": false}
+		else:
+			touches.erase(event.index)
+	elif event is InputEventScreenDrag and touches.has(event.index):
+		var st: Dictionary = touches[event.index]
+		if st["done"]:
+			return
+		var d: Vector2 = event.position - st["start"]
+		if absf(d.x) > 60.0 and absf(d.x) > absf(d.y) * 1.3:
+			st["done"] = true
+			var dir := 1 if d.x > 0.0 else -1
+			if phase == 1:
+				player.request_lane(dir)
+				_pop("►►" if dir > 0 else "◄◄", st["start"], Color("d6b3ff"))
+				if sfx:
+					sfx.play("tap", 1.3)
+
+
+func _on_button(p: Vector2) -> bool:
+	for b in [btn_boost, btn_brake, btn_cheer, btn_special]:
+		if Rect2(b.position - b.size * 0.5, b.size).grow(12).has_point(p):
+			return true
+	for ctl in [music_btn, hud.get_node("QuitButton")]:
+		if (ctl as Control).get_global_rect().grow(8).has_point(p):
+			return true
+	return false
+
+
+## Scritta che salta fuori e sparisce (tifo, mossa, scorrimento del dito).
+func _pop(text: String, at: Vector2, col: Color, big := 1.0) -> void:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", int(30 * big))
+	l.add_theme_color_override("font_color", col)
+	l.add_theme_color_override("font_outline_color", Color.BLACK)
+	l.add_theme_constant_override("outline_size", 7)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.size = Vector2(320, 50)
+	l.position = at - Vector2(160, 25) + Vector2(randf_range(-30, 30), 0)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.add_child(l)
+	pops.append({"l": l, "t": 0.0})
+
+
+func _update_pops(delta: float) -> void:
+	for p in pops.duplicate():
+		p["t"] += delta
+		var l: Label = p["l"]
+		l.position.y -= delta * 90.0
+		l.modulate.a = clampf(1.4 - p["t"] * 1.4, 0.0, 1.0)
+		l.scale = Vector2.ONE * (1.0 + 0.3 * minf(p["t"] * 6.0, 1.0))
+		if p["t"] > 1.0:
+			l.queue_free()
+			pops.erase(p)
 
 
 func _ranking() -> Array:
@@ -240,12 +316,131 @@ func _update_view(_delta: float) -> void:
 		heat_label.add_theme_color_override("font_color", Color("ff5a3c") if player.heat > 0.75 or player.heat_cut else Color("ffd23f"))
 	else:
 		heat_label.text = ""
+	# troppo piano per il prossimo ponte o giro della morte
+	var slow: float = player.slow_warning()
+	if slow > 0.5 and risk_s <= 0.55:
+		warn_label.text = "PIÙ VELOCE!"
+		warn_label.add_theme_color_override("font_color", Color("4fd8ff"))
+		warn_label.modulate.a = 0.6 + 0.4 * sin(t * 14.0)
+	# cartello di cosa arriva: ponte, giro della morte, incrocio, cambio corsia
+	sign_label.text = _sign_text()
+	sign_label.modulate.a = 0.75 + 0.25 * sin(t * 6.0)
 	btn_special.fill = player.gauge
-	btn_special.text = Game.STYLES[player.style]["special"] if player.gauge >= 1.0 else "MOSSA"
-	var near_changer := track.next_zone(floori(player.idx), Track.Zone.CHANGER, 90) >= 0
-	btn_left.visible = near_changer
-	btn_right.visible = near_changer
+	btn_special.text = Game.STYLES[player.style]["special"] if player.gauge >= 1.0 else "MOSSA %d%%" % int(player.gauge * 100.0)
+	btn_special.ready_glow = player.gauge >= 1.0 and player.state == RaceCar.State.RUN
+	btn_cheer.text = "TIFO!"
+	_update_pops(_delta)
 	minimap.queue_redraw()
+
+
+## Cosa c'è davanti al giocatore, scritto in modo semplice.
+func _sign_text() -> String:
+	if phase == 0:
+		return "SCORRI IL DITO ◄ ► PER CAMBIARE CORSIA  ·  TIFO! CARICA LA MOSSA"
+	if player.state != RaceCar.State.RUN or phase != 1:
+		return ""
+	var i := floori(player.idx)
+	if track.zone_at(i) == Track.Zone.CHANGER:
+		return "CAMBIO CORSIA: SCORRI IL DITO ◄ ►"
+	var look := int(player.v * 2.2 / Track.STEP) + 20
+	var ft: Dictionary = track.next_feature(i, look)
+	if not ft.is_empty():
+		if ft["type"] == Track.Zone.LOOP:
+			return "GIRO DELLA MORTE: ARRIVA VELOCE!"
+		return "PONTE: NÉ TROPPO PIANO, NÉ TROPPO FORTE"
+	for k in range(0, look, 3):
+		if track.cross[posmod(i + k, track.n)] == 1:
+			return "INCROCIO: ATTENTO ALLE ALTRE MACCHINE"
+	var ch := track.next_zone(i, Track.Zone.CHANGER, look)
+	if ch >= 0:
+		return "CAMBIO CORSIA IN ARRIVO"
+	return ""
+
+
+func _do_cheer() -> void:
+	if player.cheer():
+		_pop(["VAI!", "FORZA!", "DAI DAI!", "SEI GRANDE!", "TUTTA!"][player.cheer_count % 5], btn_cheer.position + Vector2(0, -80), Color("8fd3ff"))
+		if sfx:
+			sfx.play("blip", 0.9 + player.gauge * 0.8)
+		if player.gauge >= 1.0:
+			_show_msg("MOSSA CARICA!\nPremi " + Game.STYLES[player.style]["special"], 1.4)
+			if sfx:
+				sfx.play("cheer")
+
+
+func _do_special() -> void:
+	if player.use_special():
+		_show_msg(Game.STYLES[player.style]["special"] + "!\n" + Game.STYLES[player.style]["move"], 1.8)
+		_pop(Game.STYLES[player.style]["special"] + "!", Vector2(get_viewport().get_visible_rect().size.x * 0.5, 230), player.special_color(), 1.6)
+		if sfx:
+			sfx.play("cheer", 1.2)
+	elif player.state == RaceCar.State.RUN:
+		_show_msg("La mossa non è ancora carica:\npremi TIFO! tante volte", 1.4)
+		if sfx:
+			sfx.play("bad")
+
+
+## Le macchine non si possono sovrapporre: chi tampona rallenta, chi cambia corsia addosso a un'altra torna indietro.
+## All'incrocio a raso due macchine che arrivano insieme si scontrano.
+func _collisions() -> void:
+	var n := track.n
+	for a in cars.size():
+		var ca = cars[a]
+		if ca.state == RaceCar.State.OUT or ca.hop > 0.0:
+			continue
+		for b in range(a + 1, cars.size()):
+			var cb = cars[b]
+			if cb.state == RaceCar.State.OUT or cb.hop > 0.0:
+				continue
+			var gap: float = fposmod(cb.progress() - ca.progress() + n * 0.5, n) - n * 0.5
+			var lat: float = absf(ca.lateral() - cb.lateral())
+			if absf(gap) < 30.0 and lat < RaceCar.CAR_W:
+				var front = cb if gap > 0.0 else ca
+				var back = ca if gap > 0.0 else cb
+				var len_s: float = RaceCar.CAR_LEN / maxf(track.seg_len(back.lane, floori(back.idx)), 0.5)
+				if absf(gap) >= len_s:
+					continue
+				# chi stava cambiando corsia torna nella sua
+				var changer = null
+				if ca.lane_change_start >= 0.0:
+					changer = ca
+				elif cb.lane_change_start >= 0.0:
+					changer = cb
+				if changer != null and absf(gap) < len_s * 0.8:
+					changer.lane_target = clampi(roundi(changer.lane_from), 0, 2)
+					changer.lane_from = changer.lane
+					changer.lane_change_start = changer.progress()
+					changer.wobble += 0.2 * changer.wob_k
+					if changer == player:
+						_show_msg("Corsia occupata!", 1.0)
+					continue
+				# tamponamento: quello dietro resta dietro
+				var push: float = len_s - absf(gap)
+				back.idx -= push
+				if back.idx < 0.0:
+					back.idx += n
+					back.lap -= 1
+				var dv: float = back.v - front.v
+				if dv > 0.0:
+					front.v += dv * 0.35
+					back.v -= dv * 0.7
+					if dv > 180.0:
+						back.wobble += 0.12 * back.wob_k
+						front.wobble += 0.08 * front.wob_k
+						if back == player or front == player:
+							_show_msg("Botta!", 0.8)
+			# incrocio a raso: rami diversi della pista nello stesso punto
+			elif absf(gap) > 60.0 and track.cross[posmod(floori(ca.idx), n)] == 1 and track.cross[posmod(floori(cb.idx), n)] == 1:
+				if ca.cross_cd <= 0.0 and cb.cross_cd <= 0.0 and ca.position.distance_to(cb.position) < 40.0:
+					for c in [ca, cb]:
+						c.v *= 0.45
+						c.wobble += 0.45 * c.wob_k
+						c.cross_cd = 2.0
+						c.events["crash"] = int(c.events.get("crash", 0)) + 1
+					if ca == player or cb == player:
+						_show_msg("Scontro all'incrocio!", 1.2)
+						if sfx:
+							sfx.play("bad")
 
 
 func _end_race() -> void:
@@ -262,6 +457,8 @@ func _end_race() -> void:
 		for k in rank.size():
 			var c = rank[k]
 			print("%d. %s  tempo=%.1f  uscite=%d  batteria=%.2f" % [k + 1, c.car_name, c.finish_time, c.out_count, c.battery])
+			if OS.get_cmdline_user_args().has("--debug-race"):
+				print("   eventi ", c.events)
 		print("Meccanico: ", Mechanic.debrief(player, rank.find(player) + 1, rank.size()).replace(char(10), " | "))
 		get_tree().quit()
 		return
@@ -364,8 +561,10 @@ func _build_hud() -> void:
 	btn_boost = _hud_button("SPINTA", "boost", Vector2(190, 150), Color("2ecc71"))
 	btn_cheer = _hud_button("TIFO!", "cheer", Vector2(130, 110), Color("1e88e5"))
 	btn_special = _hud_button("MOSSA", "special", Vector2(150, 110), Color("ff8a1f"))
-	btn_left = _hud_button("◄ CORSIA", "lane_left", Vector2(150, 70), Color("8e44ad"))
-	btn_right = _hud_button("CORSIA ►", "lane_right", Vector2(150, 70), Color("8e44ad"))
+	sign_label = _label(24)
+	sign_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sfx = Sfx.new()
+	add_child(sfx)
 
 	var quit := Button.new()
 	quit.theme = th
@@ -416,8 +615,8 @@ func _layout_hud() -> void:
 	btn_cheer.position = Vector2(24 + 190 + 20 + 65, vs.y - 24 - 55)
 	btn_boost.position = Vector2(vs.x - 24 - 95, vs.y - 24 - 75)
 	btn_special.position = Vector2(vs.x - 24 - 190 - 20 - 75, vs.y - 24 - 55)
-	btn_left.position = Vector2(vs.x * 0.5 - 85, vs.y - 24 - 35)
-	btn_right.position = Vector2(vs.x * 0.5 + 85, vs.y - 24 - 35)
+	sign_label.position = Vector2(0, vs.y - 64)
+	sign_label.size = Vector2(vs.x, 40)
 
 
 func _show_results(rank: Array, reward: int) -> void:
@@ -492,7 +691,7 @@ func _show_results(rank: Array, reward: int) -> void:
 	await get_tree().process_frame
 	var vs := get_viewport().get_visible_rect().size
 	panel.position = (vs - panel.size) * 0.5
-	for b in [btn_boost, btn_brake, btn_cheer, btn_special, btn_left, btn_right]:
+	for b in [btn_boost, btn_brake, btn_cheer, btn_special]:
 		b.visible = false
 
 
@@ -561,6 +760,7 @@ class HudButton extends Node2D:
 	var action := ""
 	var col := Color.WHITE
 	var fill := 0.0
+	var ready_glow := false
 	var tsb: TouchScreenButton
 
 	func setup(p_text: String, p_action: String, p_size: Vector2, p_col: Color) -> void:
@@ -591,6 +791,14 @@ class HudButton extends Node2D:
 		if fill > 0.0:
 			var fr := Rect2(r.position + Vector2(0, r.size.y * (1.0 - fill)), Vector2(r.size.x, r.size.y * fill))
 			draw_rect(fr.grow(-4), Color(1, 0.85, 0.2, 0.55 if fill >= 1.0 else 0.3))
+		if ready_glow:
+			var pulse := 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.012)
+			var gb := StyleBoxFlat.new()
+			gb.bg_color = Color(0, 0, 0, 0)
+			gb.border_color = Color(1, 0.9, 0.3, 0.5 + 0.5 * pulse)
+			gb.set_border_width_all(4 + int(pulse * 4))
+			gb.set_corner_radius_all(22)
+			draw_style_box(gb, r.grow(4 + pulse * 6))
 		var font := ThemeDB.fallback_font
 		var fs := 26 if size.y > 100 else 20
 		draw_string_outline(font, Vector2(-size.x * 0.5, fs * 0.35), text, HORIZONTAL_ALIGNMENT_CENTER, size.x, fs, 6, Color.BLACK)

@@ -61,5 +61,6 @@ Ogni modello ha le ombre dei dettagli "cotte" nei colori dei vertici (niente tex
 - `scripts/car_fx.gd`: animazioni della macchina (ruote che girano, assetto molleggiato, fiamme del turbo, fumo delle gomme, luci di stop)
 - `scripts/track_select.gd`: scelta della pista o pista a sorpresa
 - `scripts/music.gd` e `audio/race_music.wav`: musica della gara (generata da `tools/make_music.gd`)
-- `tools/check_tracks.gd`: controlla che ogni pista si chiuda e non si incroci
+- `tools/check_tracks.gd`: controlla ogni pista (si chiude, è lunga abbastanza, incroci, ponti, gallerie e giri della morte al posto giusto); con `-- --png=cartella` disegna le piste
+- `tools/test_race.gd`: prove della fisica di gara (muri e cambio corsia, stabilità, giro della morte e ponti troppo lenti o troppo veloci)
 - `tools/test_build.gd`: test automatico di montaggio e circuito

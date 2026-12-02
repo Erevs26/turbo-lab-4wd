@@ -159,6 +159,10 @@ class TrackPreview extends Control:
 					marks.append([t.center[k], Color("ff8a1f")])
 				Track.Zone.UP:
 					marks.append([t.center[k], Color("7fd4ff")])
+				Track.Zone.BRIDGE:
+					marks.append([t.center[k], Color("f2f2f2")])
+				Track.Zone.LOOP:
+					marks.append([t.center[k], Color("ff3b30")])
 		marks.append([t.center[0], Color.WHITE])
 		t.free()
 

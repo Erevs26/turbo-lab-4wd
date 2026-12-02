@@ -77,6 +77,13 @@ jobs:
           "$GODOT" --headless -s res://tools/test_build.gd 2>&1 | tee build-test.txt
           grep -q "Risultato: 0 falliti" build-test.txt
 
+      - name: Test automatico, piste e fisica di gara
+        run: |
+          "$GODOT" --headless -s res://tools/check_tracks.gd 2>&1 | tee tracks-test.txt
+          grep -q "Piste: 0 falliti" tracks-test.txt
+          "$GODOT" --headless -s res://tools/test_race.gd 2>&1 | tee race-test.txt
+          grep -q "Risultato gara: 0 falliti" race-test.txt
+
       - name: Test automatico, gara completa con pilota automatico
         run: |
           timeout 300 "$GODOT" --headless res://scenes/race.tscn --fixed-fps 60 -- --autoplay --track=notte 2>&1 | tee test-output.txt
