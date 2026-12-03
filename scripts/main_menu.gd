@@ -355,7 +355,18 @@ void fragment() {
 	version.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	version.position -= Vector2(130, 30)
 	add_child(version)
-	if OS.get_name() != "Android" and OS.get_name() != "iOS":
+	var desktop := OS.get_name() != "Android" and OS.get_name() != "iOS"
+	var st := Button.new()
+	st.text = "Impostazioni"
+	st.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	st.position = Vector2(-260 if desktop else -170, 20)
+	st.custom_minimum_size = Vector2(146, 46)
+	st.theme_type_variation = "CatButton"
+	st.pressed.connect(_open_settings)
+	add_child(st)
+	if OS.get_cmdline_user_args().has("--settings"):
+		_open_settings.call_deferred()
+	if desktop:
 		var q := Button.new()
 		q.text = "Esci"
 		q.set_anchors_preset(Control.PRESET_TOP_RIGHT)
@@ -363,6 +374,62 @@ void fragment() {
 		q.custom_minimum_size = Vector2(80, 40)
 		q.pressed.connect(func(): get_tree().quit())
 		add_child(q)
+
+
+## Impostazioni: musica ed effetti, acceso/spento e volume.
+func _open_settings() -> void:
+	var veil := ColorRect.new()
+	veil.color = Color(0, 0, 0, 0.6)
+	veil.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(veil)
+	var mid := CenterContainer.new()
+	mid.set_anchors_preset(Control.PRESET_FULL_RECT)
+	veil.add_child(mid)
+	var p := PanelContainer.new()
+	p.add_theme_stylebox_override("panel", Game._box(Color("18222f"), 18, 28))
+	mid.add_child(p)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 16)
+	p.add_child(v)
+	var t1 := Label.new()
+	t1.text = "IMPOSTAZIONI"
+	t1.add_theme_font_size_override("font_size", 30)
+	v.add_child(t1)
+	for q in [["Musica", "music_on", "music_vol"], ["Effetti sonori", "sfx_on", "sfx_vol"]]:
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 18)
+		v.add_child(h)
+		var l := Label.new()
+		l.text = q[0]
+		l.custom_minimum_size.x = 150
+		l.add_theme_font_size_override("font_size", 20)
+		h.add_child(l)
+		var on := CheckButton.new()
+		on.button_pressed = Game.get(q[1])
+		on.theme_type_variation = "CatButton"
+		on.custom_minimum_size = Vector2(90, 48)
+		h.add_child(on)
+		var sl := HSlider.new()
+		sl.custom_minimum_size = Vector2(260, 48)
+		sl.max_value = 1.0
+		sl.step = 0.05
+		sl.value = Game.get(q[2])
+		sl.editable = on.button_pressed
+		h.add_child(sl)
+		on.toggled.connect(func(x: bool):
+			Game.set(q[1], x)
+			sl.editable = x
+			Game.apply_audio())
+		sl.value_changed.connect(func(x: float):
+			Game.set(q[2], x)
+			Game.apply_audio())
+	var ok := Button.new()
+	ok.text = "FATTO"
+	ok.custom_minimum_size = Vector2(0, 54)
+	ok.pressed.connect(func():
+		Game.save_game()
+		veil.queue_free())
+	v.add_child(ok)
 
 
 ## Le gare servono una macchina pronta: altrimenti si va in garage.

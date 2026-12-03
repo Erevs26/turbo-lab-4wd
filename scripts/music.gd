@@ -9,12 +9,5 @@ func play_music() -> void:
 		return
 	stream = load(TRACK_PATH)
 	volume_db = -6.0
-	if Game.music_on:
-		play()
-
-
-func set_enabled(on: bool) -> void:
-	if on and not playing and stream:
-		play()
-	elif not on:
-		stop()
+	bus = "Musica"      # acceso o spento: lo decidono le impostazioni del menu
+	play()

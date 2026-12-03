@@ -16,13 +16,13 @@ const STAT_NAMES := {
 	"rob": "Robustezza",
 }
 const STYLES := {
-	"freccia": {"name": "Freccia", "special": "SCIA FULMINE", "desc": "Velocità pura sui rettilinei",
+	"freccia": {"name": "Freccia", "short": "FULMINE", "special": "SCIA FULMINE", "desc": "Velocità pura sui rettilinei",
 		"move": "Scatto lampo: velocissima per 3 secondi"},
-	"artiglio": {"name": "Artiglio", "special": "MORSA", "desc": "Re delle curve",
+	"artiglio": {"name": "Artiglio", "short": "MORSA", "special": "MORSA", "desc": "Re delle curve",
 		"move": "Le gomme si aggrappano: curve a tutta per 4 secondi"},
-	"montagna": {"name": "Montagna", "special": "SALTO DEL FALCO", "desc": "Stabile su salti, ponti e salite",
+	"montagna": {"name": "Montagna", "short": "FALCO", "special": "SALTO DEL FALCO", "desc": "Stabile su salti, ponti e salite",
 		"move": "Balzo sopra le altre macchine, poi ponti e giri sicuri"},
-	"maratona": {"name": "Maratona", "special": "SECONDA CARICA", "desc": "Non si scarica mai",
+	"maratona": {"name": "Maratona", "short": "RICARICA", "special": "SECONDA CARICA", "desc": "Non si scarica mai",
 		"move": "Batteria ricaricata e niente consumo per 4 secondi"},
 }
 const LEVELS := {
@@ -49,6 +49,9 @@ var active_slot := 0
 var track_choice := "random"  # id della pista o "random"
 var race_track := ""          # pista della gara in corso
 var music_on := true
+var sfx_on := true
+var music_vol := 0.8         # 0..1
+var sfx_vol := 0.8
 
 var body_colors: Array[Color] = [
 	Color("ff8a1f"), Color("ffd23f"), Color("e53935"), Color("8e44ad"),
@@ -61,6 +64,7 @@ var _light_theme: Theme
 func _ready() -> void:
 	_setup_input()
 	load_game()
+	apply_audio()
 	_build_cover()
 	# Foto di prova: -- --shot=C:/percorso/foto.png [--shot-delay=3]
 	var shot := ""
@@ -72,6 +76,18 @@ func _ready() -> void:
 			delay = float(a.substr(13))
 	if shot != "":
 		_take_shot.call_deferred(shot, delay)
+
+
+## Canali audio separati per musica ed effetti, regolati dalle impostazioni del menu.
+func apply_audio() -> void:
+	for q in [["Musica", music_on, music_vol], ["Effetti", sfx_on, sfx_vol]]:
+		var i := AudioServer.get_bus_index(q[0])
+		if i < 0:
+			AudioServer.add_bus()
+			i = AudioServer.bus_count - 1
+			AudioServer.set_bus_name(i, q[0])
+		AudioServer.set_bus_mute(i, not q[1] or q[2] <= 0.0)
+		AudioServer.set_bus_volume_db(i, linear_to_db(maxf(q[2], 0.001) / 0.8))
 
 
 # ---------------------------------------------------------------- cambio di schermata
@@ -168,6 +184,9 @@ func load_game() -> void:
 	credits = int(data.get("credits", 0))
 	track_choice = str(data.get("track", "random"))
 	music_on = bool(data.get("music", true))
+	sfx_on = bool(data.get("sfx", true))
+	music_vol = clampf(float(data.get("music_vol", 0.8)), 0.0, 1.0)
+	sfx_vol = clampf(float(data.get("sfx_vol", 0.8)), 0.0, 1.0)
 
 
 func _init_slots() -> void:
@@ -207,6 +226,7 @@ func save_game() -> void:
 		"slots": slots, "active_slot": active_slot, "level": level,
 		"tutorial_done": tutorial_done, "bench_done": bench_done,
 		"skipped": skipped_steps, "credits": credits, "track": track_choice, "music": music_on,
+		"sfx": sfx_on, "music_vol": music_vol, "sfx_vol": sfx_vol,
 		"story_done": story_done,
 	}))
 

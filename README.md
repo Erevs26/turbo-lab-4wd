@@ -33,11 +33,11 @@ Per cambiare schermata si usa `Game.go(percorso)`: la dissolvenza copre il caric
 
 | Azione | Telefono | Tastiera |
 | --- | --- | --- |
-| Spinta | SPINTA | D o freccia destra |
-| Frena | FRENA | A o freccia sinistra |
+| Turbo | TURBO (frecce) | D o freccia destra |
+| Frena | FRENO (disco) | A o freccia sinistra |
 | Cambio corsia | CORSIA (vicino alla zona di cambio) | Q / E |
-| Tifo, carica la mossa | TIFO! | Spazio |
-| Mossa speciale | MOSSA | Invio |
+| Tifo, carica la mossa | CARICA (megafono) | Spazio |
+| Mossa speciale | simbolo dello stile, si accende quando è carica | Invio |
 
 ## Struttura
 
@@ -63,6 +63,7 @@ Per cambiare schermata si usa `Game.go(percorso)`: la dissolvenza copre il caric
 - `scripts/garage_props.gd`: pianta del garage in scala reale, pavimento e pareti (shader) e posizione delle attrezzature
 - `scripts/look.gd`: finiture della vernice, adesivi della livrea (disegni SVG proiettati sulla scocca) e ritocchi della luce
 - `scripts/car_fx.gd`: animazioni della macchina (ruote che girano, assetto molleggiato, fiamme del turbo, fumo delle gomme, luci di stop)
+- `scripts/race_hud.gd`: pulsanti con simboli, cruscotto in km/h, giri e mappa della gara
 - `scripts/track_select.gd`: scelta della pista o pista a sorpresa
 - `scripts/music.gd` e `audio/race_music.wav`: musica della gara (generata da `tools/make_music.gd`)
 - `tools/check_tracks.gd`: controlla ogni pista (si chiude, è lunga abbastanza, incroci, ponti, gallerie e giri della morte al posto giusto); con `-- --png=cartella` disegna le piste
