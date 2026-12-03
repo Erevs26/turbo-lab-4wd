@@ -4,34 +4,60 @@ extends RefCounted
 
 const MK = preload("res://scripts/mesh_kit.gd")
 
-const MAT_SHADER := """
-shader_type spatial;
-uniform vec4 base_col : source_color = vec4(0.16, 0.42, 0.32, 1.0);
-uniform vec4 line_col : source_color = vec4(0.55, 0.80, 0.68, 1.0);
+const GP = preload("res://scripts/garage_props.gd")
+
+const NOISE := """
+float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vn(vec2 p) {
+	vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y);
+}
+float fbm(vec2 p) { float r = 0.0; float a = 0.5; for (int i = 0; i < 4; i++) { r += a * vn(p); p *= 2.07; a *= 0.5; } return r; }
+"""
+
+## Tappetino da taglio: gomma verde scuro, griglia stampata, graffi di lama.
+const MAT_SHADER := "shader_type spatial;
+varying vec3 lp;
+void vertex() { lp = VERTEX; }
+" + NOISE + """
+float grid(vec2 p, float w) { vec2 g = abs(fract(p - 0.5) - 0.5) / max(fwidth(p), vec2(0.0001)); return 1.0 - smoothstep(w, w + 1.0, min(g.x, g.y)); }
 void fragment() {
-	vec2 uv = UV * vec2(32.0, 24.0);
-	vec2 g = abs(fract(uv - 0.5) - 0.5) / fwidth(uv);
-	float l = 1.0 - min(min(g.x, g.y), 1.0);
-	vec2 uv5 = uv / 4.0;
-	vec2 g5 = abs(fract(uv5 - 0.5) - 0.5) / fwidth(uv5);
-	float l5 = 1.0 - min(min(g5.x, g5.y), 1.0);
-	ALBEDO = mix(base_col.rgb, line_col.rgb, max(l * 0.35, l5 * 0.8));
-	ROUGHNESS = 0.85;
+	vec2 p = lp.xz;
+	vec3 c = vec3(0.012, 0.075, 0.055) * (0.85 + 0.3 * fbm(p * 5.0));
+	float inside = step(abs(p.x), 1.66) * step(abs(p.y), 1.21);
+	float l = max(grid(p * 10.0, 0.1) * 0.16, grid(p * 2.0, 0.5) * 0.5) * inside;
+	c = mix(c, vec3(0.42, 0.5, 0.36), l);
+	float cut = smoothstep(0.985, 1.0, vn(vec2(p.x * 2.0 + p.y * 1.1, p.y * 90.0 - p.x * 60.0))) * 0.35;
+	c = mix(c, vec3(0.1, 0.17, 0.13), cut);
+	ALBEDO = c;
+	ROUGHNESS = 0.62 + 0.15 * fbm(p * 18.0);
+	SPECULAR = 0.35;
 }
 """
 
-const WOOD_SHADER := """
-shader_type spatial;
+## Piano in multistrato oliato: doghe, venature, bruciature di saldatore e segni d'uso.
+const WOOD_SHADER := "shader_type spatial;
+varying vec3 wp;
+void vertex() { wp = VERTEX; }
+" + NOISE + """
 void fragment() {
-	vec2 p = UV * vec2(6.0, 60.0);
-	float plank = floor(p.x);
-	float grain = sin(p.y * 0.9 + sin(p.y * 0.13 + plank * 7.0) * 3.0 + plank * 11.0) * 0.5 + 0.5;
-	vec3 a = vec3(0.52, 0.36, 0.22);
-	vec3 b = vec3(0.42, 0.28, 0.17);
-	vec3 col = mix(a, b, grain * 0.6) * (0.92 + 0.08 * fract(sin(plank * 12.9898) * 43758.5453));
-	float seam = smoothstep(0.0, 0.015, fract(p.x)) * smoothstep(1.0, 0.985, fract(p.x));
-	ALBEDO = col * mix(0.55, 1.0, seam);
-	ROUGHNESS = 0.7;
+	vec2 p = wp.xz;
+	float row = floor(p.y / 0.62);
+	float off = h(vec2(row, 3.0)) * 5.0;
+	float plank = floor((p.x + off) / 3.4);
+	float id = h(vec2(row, plank));
+	vec2 q = vec2(p.x * 0.55 + id * 40.0, p.y * 5.0 + id * 17.0);
+	float g = fbm(q + fbm(q * 0.7) * 1.6);
+	float fine = fbm(vec2(p.x * 3.0, p.y * 75.0));
+	vec3 c = mix(vec3(0.13, 0.062, 0.027), vec3(0.3, 0.165, 0.078), g);
+	c *= (0.72 + 0.4 * id) * (0.8 + 0.35 * fine);
+	float seam = smoothstep(0.0, 0.012, fract(p.y / 0.62) * 0.62) * smoothstep(0.0, 0.012, fract((p.x + off) / 3.4) * 3.4);
+	c *= mix(0.3, 1.0, seam);
+	float burn = smoothstep(0.7, 0.8, fbm(p * 1.4 + 11.0));
+	c *= 1.0 - burn * 0.45;
+	ALBEDO = c;
+	ROUGHNESS = 0.36 + 0.3 * fine + burn * 0.15;
+	SPECULAR = 0.4;
 }
 """
 
@@ -50,7 +76,7 @@ static func build(root: Node3D) -> void:
 	# tavolo
 	var top := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
-	pm.size = Vector2(16, 12)
+	pm.size = Vector2(13, 8.6)
 	top.mesh = pm
 	top.material_override = _shader_mat(WOOD_SHADER)
 	top.position.y = -0.012
@@ -64,14 +90,20 @@ static func build(root: Node3D) -> void:
 	mat.position.y = -0.006
 	root.add_child(mat)
 
-	_multimeter(root, Vector3(2.75, 0, -0.9), -25.0)
-	_soldering_station(root, Vector3(-2.9, 0, -1.1), 20.0)
-	_parts_box(root, Vector3(-2.6, 0, 1.6), -10.0)
-	_lamp(root, Vector3(0.6, 0, -3.4))
-	_screwdriver(root, Vector3(2.3, 0, 1.3), 120.0)
-	_tweezers(root, Vector3(2.0, 0, 1.9), 70.0)
-	_wire_spool(root, Vector3(3.3, 0, 0.6), Color("d32f2f"))
-	_wire_spool(root, Vector3(3.55, 0, 1.25), Color("212121"))
+	# bordo del tavolo e pavimento scuro sotto
+	MK.box(root, Vector3(13.0, 0.4, 0.12), Vector3(0, -0.215, 4.3), Color("3a2415"))
+	for x in [-6.5, 6.5]:
+		MK.box(root, Vector3(0.12, 0.4, 8.6), Vector3(x, -0.215, 0), Color("3a2415"))
+	MK.box(root, Vector3(60, 0.1, 60), Vector3(0, -9.0, 0), Color("3a3d43"))
+	# attrezzi modellati in Blender
+	GP._prop(root, "wall", Vector3(0, 0, -4.2), 0.0, "bench")
+	GP._prop(root, "organizer", Vector3(-4.3, 0, -3.1), 12.0, "bench")
+	GP._prop(root, "solder", Vector3(-3.6, 0, -0.9), 28.0, "bench")
+	GP._prop(root, "multimeter", Vector3(3.0, 0, -1.2), -22.0, "bench")
+	GP._prop(root, "tools", Vector3(3.4, 0, 1.7), -8.0, "bench")
+	GP._prop(root, "lamp", Vector3(1.4, 0, -3.1), 0.0, "bench")
+	_wire_spool(root, Vector3(-2.7, 0, 1.4), Color("8e1c1c"))
+	_wire_spool(root, Vector3(-3.1, 0, 1.95), Color("1a1a1a"))
 	# gomme e un motore di ricambio
 	for i in 3:
 		_spare_tire(root, Vector3(-2.0 + i * 0.36, 0, -2.1 + rng.randf_range(-0.1, 0.1)), Color("1a1a1a") if i != 1 else Color("c62828"))

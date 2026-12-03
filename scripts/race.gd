@@ -574,8 +574,7 @@ func _build_hud() -> void:
 		Game.music_on = on
 		Game.save_game()
 		music_btn.text = "♪ ON" if on else "♪ OFF"
-		if music:
-			music.set_enabled(on))
+		Game.apply_audio())
 	hud.add_child(music_btn)
 
 	minimap = Minimap.new()

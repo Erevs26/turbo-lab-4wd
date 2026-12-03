@@ -36,7 +36,7 @@ func _choose() -> void:
 		var id: String = c["id"]
 		b.setup(c["name"].to_upper(), "Premio: %d crediti" % int(c["reward"]), Color(c["color"]).darkened(0.15), "cup", func():
 			Modes.start_cup(id)
-			get_tree().change_scene_to_file("res://scenes/race.tscn"))
+			Game.go("res://scenes/race.tscn"))
 		b.custom_minimum_size = Vector2(0, 190)
 		b.appear_delay = 0.1 + i * 0.1
 		v.add_child(b)
@@ -99,7 +99,7 @@ func _standings() -> void:
 		b.pressed.connect(func():
 			Game.mode = "free"
 			Game.mode_data = {}
-			get_tree().reload_current_scene())
+			Game.go("res://scenes/cup.tscn"))
 		h.add_child(b)
 	else:
 		var nxt: String = cup["tracks"][done]
@@ -109,10 +109,10 @@ func _standings() -> void:
 		b.add_theme_font_size_override("font_size", 22)
 		b.pressed.connect(func():
 			Modes.next_cup_race()
-			get_tree().change_scene_to_file("res://scenes/race.tscn"))
+			Game.go("res://scenes/race.tscn"))
 		h.add_child(b)
 		var g := Button.new()
 		g.text = "Garage"
 		g.custom_minimum_size = Vector2(140, 56)
-		g.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/garage.tscn"))
+		g.pressed.connect(func(): Game.go("res://scenes/garage.tscn"))
 		h.add_child(g)

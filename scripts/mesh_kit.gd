@@ -11,7 +11,8 @@ static func mat(col: Color, metal := 0.0, rough := 0.55, alpha := 1.0) -> Standa
 	var m := StandardMaterial3D.new()
 	m.albedo_color = Color(col, alpha)
 	m.metallic = metal
-	m.roughness = rough
+	# i metalli veri riflettono: più lucidi se non è stato chiesto altro
+	m.roughness = 0.28 if metal > 0.6 and is_equal_approx(rough, 0.55) else rough
 	m.cull_mode = BaseMaterial3D.CULL_DISABLED
 	if alpha < 1.0:
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA

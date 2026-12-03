@@ -29,6 +29,7 @@ func _ready() -> void:
 	for i in 4:
 		var p := AudioStreamPlayer.new()
 		p.volume_db = -6.0
+		p.bus = "Effetti"
 		add_child(p)
 		players.append(p)
 	motor = AudioStreamPlayer.new()
@@ -37,6 +38,7 @@ func _ready() -> void:
 	gen.buffer_length = 0.15
 	motor.stream = gen
 	motor.volume_db = -14.0
+	motor.bus = "Effetti"
 	add_child(motor)
 	enabled = DisplayServer.get_name() != "headless"
 
