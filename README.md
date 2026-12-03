@@ -23,7 +23,11 @@ Carrozzerie, telai, ruote, rullini e alettoni sono modelli realistici in `models
 2. `blender --background --factory-startup --python tools/blender/make_models.py -- tools/blender/specs.json models [filtro]` crea i modelli (filtro facoltativo, es. `bo_` per le sole carrozzerie)
 3. `blender --background --factory-startup --python tools/blender/preview.py -- anteprima.png models/bodies/bo_wedge.glb` fa una foto di controllo
 
-Ogni modello ha le ombre dei dettagli "cotte" nei colori dei vertici (niente texture, leggero per i telefoni: circa 25.000 triangoli per macchina). I materiali hanno nomi fissi (`paint`, `glass`, `trim`, `rim`, ...) che il gioco sostituisce con vernice, finitura e colori scelti. Un modello fatto a mano da un artista può prendere il posto di uno generato: basta lo stesso nome di file e gli stessi nomi dei materiali. I pezzi senza modello (motori, schede, pile) usano ancora quelli costruiti dal codice e sotto una carrozzeria piena non si disegnano.
+Ogni modello ha le ombre dei dettagli "cotte" nei colori dei vertici (niente texture, leggero per i telefoni: circa 33.000 triangoli per macchina, che Godot riduce da solo con la distanza). I materiali hanno nomi fissi (`paint`, `glass`, `trim`, `rim`, ...) che il gioco sostituisce con vernice, finitura e colori scelti. Un modello fatto a mano da un artista può prendere il posto di uno generato: basta lo stesso nome di file e gli stessi nomi dei materiali. I pezzi senza modello (motori, schede, pile) usano ancora quelli costruiti dal codice e sotto una carrozzeria piena non si disegnano.
+
+Filtri utili dello script: `bo_` carrozzerie, `ch_` telai, `garage` attrezzature del garage, `banco` attrezzi del banco dell'officina (`models/bench/`). Le carrozzerie sono superfici scolpite per linee longitudinali (tabella `DESIGNS`), circa 16.000 triangoli l'una. Le grafiche stampate (strisce e numero) sono SVG in `scripts/look.gd` e si spengono in cabina di verniciatura con "Grafica di serie".
+
+Per cambiare schermata si usa `Game.go(percorso)`: la dissolvenza copre il caricamento e il primo fotogramma nero delle viste 3D.
 
 ## Comandi
 
@@ -62,4 +66,6 @@ Ogni modello ha le ombre dei dettagli "cotte" nei colori dei vertici (niente tex
 - `scripts/track_select.gd`: scelta della pista o pista a sorpresa
 - `scripts/music.gd` e `audio/race_music.wav`: musica della gara (generata da `tools/make_music.gd`)
 - `tools/check_tracks.gd`: controlla che ogni pista si chiuda e non si incroci
+- `tools/check_garage.gd`: simula i tragitti del garage e segnala urti o macchine storte
+- `tools/stress_workshop.gd`: monta ogni pezzo in ogni aggancio su tutti i telai (sovrascrive il salvataggio: usarlo con una cartella dati a parte)
 - `tools/test_build.gd`: test automatico di montaggio e circuito

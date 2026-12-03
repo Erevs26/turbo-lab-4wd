@@ -10,7 +10,7 @@ const COPPER := Color("c8873a")
 const GOLD := Color("d4af37")
 const SILVER := Color("c7ccd1")
 const BLACK := Color("161616")
-const INSIDE := ["motore", "ingranaggi", "batteria", "interruttore", "scheda", "chip", "sensore"]
+const INSIDE := ["motore", "ingranaggi", "batteria", "interruttore", "scheda", "chip", "sensore", "smorzatore"]
 
 
 ## Costruisce tutta la macchina. Ogni pezzo è un Node3D chiamato come il suo aggancio.
@@ -34,10 +34,12 @@ static func build_car(root: Node3D, build: Dictionary, body_col: Color, show_bod
 		chm.position.y = deck
 		_skin(chm, {"chassis": _std(Color(ch["color"]), 0.0, 0.5)})
 		cn.add_child(chm)
+		_axles(cn, build)
 	else:
 		chassis_model(cn, ch, deck)
 	var fit := BL.body_fit(build)
 	var finish := str(look.get("finish", "lucido"))
+	var body_y := deck + body_lift(build)
 	var body_id := str(build["mounts"].get("body", ""))
 	# sotto una carrozzeria vera e piena i pezzi interni non si vedono: non si disegnano
 	var hide_inside := show_body and body_alpha >= 1.0 and body_id != "" and ResourceLoader.exists("res://models/bodies/%s.glb" % body_id)
@@ -58,11 +60,11 @@ static func build_car(root: Node3D, build: Dictionary, body_col: Color, show_bod
 		var side := -1.0 if n.position.x < 0 else 1.0
 		match p["cat"]:
 			"carrozzeria":
-				n.position.y = deck
+				n.position.y = body_y
 				var bm := _model("bodies", p["id"])
 				if bm:
 					bm.scale = Vector3(1, 1, length / 1.5)
-					_paint_model(bm, body_col, body_alpha, finish)
+					_paint_model(bm, body_col, body_alpha, finish, p["id"], bool(look.get("gfx", true)))
 					n.add_child(bm)
 				else:
 					body_model(n, p, length, body_col, body_alpha, fit, finish)
@@ -70,10 +72,8 @@ static func build_car(root: Node3D, build: Dictionary, body_col: Color, show_bod
 					_body_details(root, n, p, fit, length, look.get("lights", true), bm)
 			"alettone":
 				var wm := _model("wings", p["id"])
-				if wm and _tail_height(body_id, n.position.z, length) > 0.0:
-					n.position.y = deck + _tail_height(body_id, n.position.z, length) + 0.02
-					_skin(wm, {"paint_dark": _std(body_col.darkened(0.35), 0.2, 0.3, true)})
-					n.add_child(wm)
+				if wm and _surface(body_id) != null:
+					_fit_wing(n, wm, p, body_id, body_y, length, _std(body_col.darkened(0.35), 0.2, 0.3, true))
 				else:
 					# appoggiato sulla coda, anche se la scocca si è alzata
 					n.position.y = maxf(n.position.y, deck + BL.body_top_at(fit, n.position.z) + 0.03)
@@ -100,8 +100,37 @@ static func build_car(root: Node3D, build: Dictionary, body_col: Color, show_bod
 					part_model(n, p, side, body_col)
 			_:
 				part_model(n, p, side, body_col)
+				if chm:
+					_support(n, p, deck)
 	if show_body and body_alpha >= 1.0 and look.has("livery"):
 		Look.apply_livery(root, look["livery"])
+
+
+## Un pezzo da solo, per l'anteprima: lo stesso modello che si vedrà montato.
+static func preview_part(n: Node3D, p: Dictionary, col: Color, finish := "lucido") -> void:
+	var kind: String = {"telaio": "chassis", "carrozzeria": "bodies", "gomme": "tires", "rullini": "rollers", "alettone": "wings"}.get(p["cat"], "")
+	var m := _model(kind, p["id"]) if kind != "" else null
+	if m == null:
+		part_model(n, p, 1.0, col)
+		return
+	n.add_child(m)
+	match p["cat"]:
+		"telaio":
+			_skin(m, {"chassis": _std(Color(p["color"]), 0.0, 0.5)})
+		"carrozzeria":
+			_paint_model(m, col, 1.0, finish, p["id"])
+		"gomme":
+			_skin(m, {"rim": _std(Color(p.get("rim", "e0e0e0")), 0.6, 0.3)})
+		"alettone":
+			_skin(m, {"paint_dark": _std(col.darkened(0.35), 0.2, 0.3, true)})
+			if float(p["height"]) <= 0.0:
+				# il labbro prende la forma della coda su cui si monta: qui quella della Classica
+				m.free()
+				var lip := _std(Color("141518"), 0.25, 0.3, true).duplicate() as StandardMaterial3D
+				lip.cull_mode = BaseMaterial3D.CULL_DISABLED
+				MK.mesh(n, _lip_mesh("bo_classic", float(p["span"]), 1.0), Vector3.ZERO, lip)
+		_:
+			_skin(m, {})
 
 
 # ---------------------------------------------------------------- modelli da Blender
@@ -121,26 +150,148 @@ static func _model(kind: String, id: String) -> Node3D:
 	return ps.instantiate() as Node3D if ps else null
 
 
-## Altezza della coda della carrozzeria (per l'alettone), dal file meta.json di Blender.
-static func _tail_height(body_id: String, z: float, length: float) -> float:
-	if _meta.is_empty():
-		var f := FileAccess.open("res://models/bodies/meta.json", FileAccess.READ)
-		if f:
-			var d = JSON.parse_string(f.get_as_text())
-			_meta = d if typeof(d) == TYPE_DICTIONARY else {"_": {}}
-		else:
-			_meta = {"_": {}}
+## Di quanto si alza la scocca perché la gomma più grande stia sotto il parafango:
+## il passaruota dei modelli arriva a 0,195 sopra il piano del telaio.
+static func body_lift(build: Dictionary) -> float:
+	var top := 0.0
+	for m in ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"]:
+		if build["mounts"].has(m):
+			top = maxf(top, BL.tire_radius(build, m) * 2.0)
+	return maxf(0.0, top + 0.006 - BL.deck_y(build) - 0.195) if top > 0.0 else 0.0
+
+
+## Superfici della scocca (guscio e finiture) per appoggiarci sopra gli alettoni.
+static func _surface(body_id: String):
 	if not _meta.has(body_id):
-		return -1.0
-	var tails: Dictionary = _meta[body_id]["tail"]
-	var zn := z / (0.735 * length / 1.5)
+		var tris := []
+		var m := _model("bodies", body_id)
+		if m:
+			for mi in m.find_children("*", "MeshInstance3D", true, false):
+				if mi.name in ["shell", "trim"]:
+					tris.append((mi as MeshInstance3D).mesh.generate_triangle_mesh())
+			m.free()
+		_meta[body_id] = tris if not tris.is_empty() else null
+	return _meta[body_id]
+
+
+## Altezza della scocca in (x, z), nelle coordinate del modello; -1 fuori dalla scocca.
+## only_shell: solo la carrozzeria, senza pinne e prese d'aria.
+static func surface_y(body_id: String, x: float, z: float, only_shell := false) -> float:
 	var best := -1.0
-	var bd := 1e9
-	for k in tails:
-		if absf(float(k) - zn) < bd:
-			bd = absf(float(k) - zn)
-			best = float(tails[k])
+	var tris = _surface(body_id)
+	if tris == null:
+		return best
+	for i in (1 if only_shell else tris.size()):
+		var r: Dictionary = (tris[i] as TriangleMesh).intersect_ray(Vector3(x, 1.0, z), Vector3.DOWN)
+		if not r.is_empty():
+			best = maxf(best, (r["position"] as Vector3).y)
 	return best
+
+
+static func _fit_wing(n: Node3D, wm: Node3D, p: Dictionary, body_id: String, body_y: float, length: float, dark: StandardMaterial3D) -> void:
+	var zs := length / 1.5
+	var span := float(p["span"])
+	var chord := float(p["chord"])
+	var h := float(p["height"])
+	if h <= 0.0:
+		# spoiler a labbro: un nastro che segue la curva della coda da un fianco all'altro
+		wm.free()
+		n.position = Vector3(0, body_y, 0)
+		var lip := _std(Color("141518"), 0.25, 0.3, true).duplicate() as StandardMaterial3D
+		lip.cull_mode = BaseMaterial3D.CULL_DISABLED
+		MK.mesh(n, _lip_mesh(body_id, span, zs), Vector3.ZERO, lip)
+		return
+	var zc := n.position.z
+	var top := 0.0
+	for i in 15:
+		for j in 6:
+			top = maxf(top, surface_y(body_id, lerpf(-span * 0.5, span * 0.5, i / 14.0), (zc + lerpf(-0.45, 0.7, j / 5.0) * chord) / zs))
+	# altezza della lama: sopra il punto più alto che ha sotto, di più per l'alettone grande
+	var blade := body_y + top + 0.045 + h * 0.4
+	n.position = Vector3(0, blade - (h - 0.05), zc)
+	_skin(wm, {"paint_dark": dark})
+	n.add_child(wm)
+	for sx in [-1.0, 1.0]:
+		var x: float = sx * span * 0.28
+		var fz := minf(zc + chord * 0.1, 0.69 * zs)
+		var foot := surface_y(body_id, x, fz / zs, true)
+		if foot < 0.0:
+			continue
+		foot += body_y
+		var hh := blade - foot
+		var black := _std(Color("0f1012"), 0.2, 0.4, true)
+		for q in [[Vector3(0.012, hh + 0.012, chord * 0.32), Vector3(x, foot + hh * 0.5, fz)], [Vector3(0.045, 0.012, chord * 0.5), Vector3(x, foot + 0.003, fz)]]:
+			var b := MK.box(n, q[0], (q[1] as Vector3) - n.position, Color.BLACK)
+			b.material_override = black
+
+
+static func _lip_mesh(body_id: String, span: float, zs: float) -> ArrayMesh:
+	var rows := []
+	var nseg := 28
+	for i in nseg + 1:
+		var f := float(i) / nseg * 2.0 - 1.0
+		var x := f * span * 0.5
+		var y0 := surface_y(body_id, x, 0.655, true)
+		var y1 := surface_y(body_id, x, 0.725, true)
+		if y0 < 0.0 or y1 < 0.0:
+			continue
+		var t := 1.0 - pow(absf(f), 6.0) * 0.75
+		rows.append([Vector3(x, y0 - 0.004, 0.655 * zs), Vector3(x, maxf(y0, y1) + 0.062 * t, 0.755 * zs),
+			Vector3(x, maxf(y0, y1) + 0.052 * t, 0.768 * zs), Vector3(x, y1 - 0.006, 0.728 * zs)])
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_smooth_group(-1)
+	for i in rows.size() - 1:
+		for k in 4:
+			var a: Vector3 = rows[i][k]
+			var b: Vector3 = rows[i][(k + 1) % 4]
+			var c: Vector3 = rows[i + 1][(k + 1) % 4]
+			var d: Vector3 = rows[i + 1][k]
+			for v in [a, c, b, a, d, c]:
+				st.add_vertex(v)
+	for r in [rows[0], rows[rows.size() - 1]] if rows.size() > 1 else []:
+		for v in [r[0], r[1], r[2], r[0], r[2], r[3]]:
+			st.add_vertex(v)
+	st.generate_normals()
+	return st.commit()
+
+
+## Assali all'altezza vera delle ruote (davanti e dietro possono avere gomme diverse).
+static func _axles(root: Node3D, build: Dictionary) -> void:
+	var md := BL.mounts_def(build)
+	for m in ["wheel_fl", "wheel_rl"]:
+		var pos: Array = md[m]["pos"]
+		var ax := MK.cyl(root, 0.011, absf(float(pos[0])) * 2.0, Vector3(0, BL.tire_radius(build, m), pos[2]), SILVER, Vector3(0, 0, 90), 0.9, 12)
+		ax.name = "axle_" + m
+	# telaio col motore al centro: l'albero lungo porta il moto ai due assali
+	if absf(float(md["motor"]["pos"][2])) < 0.2:
+		var za := float(md["wheel_fl"]["pos"][2])
+		var zb := float(md["wheel_rl"]["pos"][2])
+		var y := (BL.tire_radius(build, "wheel_fl") + BL.tire_radius(build, "wheel_rl")) * 0.5
+		MK.cyl(root, 0.013, zb - za, Vector3(0.245, y, 0), SILVER, Vector3(90, 0, 0), 0.9, 10)
+		for z in [za, zb]:
+			MK.cyl(root, 0.04, 0.022, Vector3(0.245, y, z - signf(z) * 0.035), Color("e8b923"), Vector3(90, 0, 0), 0.0, 18)
+			MK.cyl(root, 0.045, 0.022, Vector3(0.2, y, z), Color("e8b923"), Vector3(0, 0, 90), 0.0, 18)
+
+
+## Appoggi sul fondo della vasca: colonnine sotto le schede, culle sotto pile e motore.
+static func _support(n: Node3D, p: Dictionary, deck: float) -> void:
+	var floor_y := deck - 0.008 - n.position.y      # fondo, visto dal pezzo
+	var h := -floor_y
+	if h < 0.01:
+		return
+	var half := BL.part_box(p)
+	match p["cat"]:
+		"scheda", "chip", "sensore", "interruttore":
+			for sx in [-0.8, 0.8]:
+				for sz in [-0.8, 0.8]:
+					var x: float = clampf(n.position.x + half.x * sx, -0.325, 0.325) - n.position.x
+					MK.cyl(n, 0.01, h, Vector3(x, -h * 0.5, half.z * sz), Color("c8a13a"), Vector3.ZERO, 0.7, 6)
+		"batteria":
+			for sz in [-0.6, 0.6]:
+				MK.box(n, Vector3(half.x * 2.1, h, 0.05), Vector3(0, -h * 0.5, half.z * sz), Color("1d1e21"))
+		"motore", "ingranaggi":
+			MK.box(n, Vector3(half.x * 1.6, h + 0.012, half.z * 1.5), Vector3(0, -h * 0.5 + 0.004, 0), Color("1d1e21"))
 
 
 ## Materiale standard che usa le ombre "cotte" nei colori dei vertici.
@@ -150,8 +301,7 @@ static func _std(col: Color, metal := 0.0, rough := 0.5, coat := false, emit := 
 		return _mats[key]
 	var m := StandardMaterial3D.new()
 	m.albedo_color = col
-	m.vertex_color_use_as_albedo = true
-	m.vertex_color_is_srgb = true
+	m.vertex_color_use_as_albedo = true   # ombre cotte: nei .glb sono già lineari
 	m.metallic = metal
 	m.roughness = rough
 	if coat:
@@ -198,9 +348,15 @@ static func _skin(node: Node, over: Dictionary) -> void:
 
 
 ## Vernice della carrozzeria: colore scelto, finitura, vetri, fari e fanali.
-static func _paint_model(node: Node3D, col: Color, alpha: float, finish: String) -> void:
-	var paint := Look.paint_material(finish, alpha)
-	paint.albedo_color = Color(col, alpha)
+static func _paint_model(node: Node3D, col: Color, alpha: float, finish: String, body_id := "", gfx := true) -> void:
+	var paint: Material
+	if alpha >= 1.0:
+		paint = Look.paint_shader(finish, col, body_id, gfx)
+	else:
+		var pm := Look.paint_material(finish, alpha)
+		pm.albedo_color = Color(col, alpha)
+		pm.vertex_color_is_srgb = false
+		paint = pm
 	var over := {"paint": paint, "glass": BS._glass(),
 		"light_head": _std(Color("fff8ea"), 0.0, 0.1, false, 1.5),
 		"light_tail": StandardMaterial3D.new()}
@@ -376,10 +532,11 @@ static func part_model(n: Node3D, p: Dictionary, side: float, body_col: Color) -
 				_:
 					MK.cyl(n, 0.04, 0.008, Vector3(0, 0.02, 0), Color("e0e0e0"), Vector3.ZERO, 0.6)
 		"smorzatore":
-			MK.box(n, Vector3(0.02, 0.015, 0.22), Vector3(0, 0.01, 0), Color("444444"))
-			var dr := 0.035 if p["id"] == "da_light" else 0.05
+			MK.box(n, Vector3(0.02, 0.012, 0.22), Vector3(0, -0.004, 0), Color("444444"))
+			var dr := 0.035 if p["id"] == "da_light" else 0.048
 			for z in [-0.08, 0.08]:
-				MK.cyl(n, dr, 0.06, Vector3(0, 0.04, z), col, Vector3.ZERO, 0.9)
+				MK.cyl(n, dr, 0.038, Vector3(0, 0.021, z), col, Vector3.ZERO, 0.9)
+				MK.cyl(n, 0.01, 0.044, Vector3(0, 0.021, z), SILVER, Vector3.ZERO, 0.9, 6)
 		"alettone":
 			var span := float(p["span"])
 			var h := float(p["height"])

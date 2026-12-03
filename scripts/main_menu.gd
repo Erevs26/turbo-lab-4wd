@@ -56,6 +56,7 @@ func _build_world() -> void:
 	e.ambient_light_color = Color("8fa3c2")
 	e.ambient_light_energy = 0.35
 	Look.polish_env(e, 0.6)
+	Look.studio(e, 0.8)
 	e.ssr_enabled = true
 	e.ssr_max_steps = 48
 	e.ssr_fade_in = 0.2
@@ -370,7 +371,7 @@ func _go(path: String, needs_ready: bool) -> void:
 		toast_l.text = "Prima finisci la macchina in Garage!"
 		toast_t = 2.5
 		return
-	get_tree().change_scene_to_file(path)
+	Game.go(path)
 
 
 ## Cubotto del menu: blocco in rilievo con icona, si alza al passaggio e si schiaccia al tocco.

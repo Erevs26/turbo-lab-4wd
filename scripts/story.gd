@@ -71,7 +71,7 @@ func _ready() -> void:
 	go_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	go_btn.pressed.connect(func():
 		Modes.start_story(sel)
-		get_tree().change_scene_to_file("res://scenes/race.tscn"))
+		Game.go("res://scenes/race.tscn"))
 	v.add_child(go_btn)
 	_refresh()
 
@@ -128,7 +128,7 @@ void fragment() {
 		var back := Button.new()
 		back.text = "◄ Menu"
 		back.custom_minimum_size = Vector2(110, 48)
-		back.pressed.connect(func(): parent.get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
+		back.pressed.connect(func(): Game.go("res://scenes/main_menu.tscn"))
 		top.add_child(back)
 		var tv := VBoxContainer.new()
 		tv.add_theme_constant_override("separation", 0)

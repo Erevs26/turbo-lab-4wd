@@ -15,7 +15,7 @@ const GP = preload("res://scripts/garage_props.gd")
 const MK = preload("res://scripts/mesh_kit.gd")
 const Sfx = preload("res://scripts/sfx.gd")
 
-const DRIVE_SPEED := 1.5
+const DRIVE_SPEED := 2.3
 const PAINT_COLORS := ["ff8a1f", "ffd23f", "e53935", "c2185b", "8e44ad", "3949ab", "1e88e5", "00acc1",
 	"2ecc71", "558b2f", "f5f5f5", "9e9e9e", "263238", "6d4c41", "ff7043", "b2ff59"]
 const STICKER_COLORS := ["ffffff", "111111", "ffd23f", "ff8a1f", "e53935", "1e88e5", "2ecc71", "8e44ad", "00e5ff", "c0c0c0"]
@@ -41,8 +41,8 @@ var mode := "overview"        # overview, moving, paint, tires
 var pending_mode := ""
 
 # telecamera
-var cam_target := Vector3(0, 0, 0.2)
-var cam_h := 7.2
+var cam_target := Vector3(0, 0, 0.75)
+var cam_h := 8.4
 var orbit_yaw := 0.6
 var orbit_pitch := 0.5
 var orbit_dist := 3.3
@@ -149,6 +149,7 @@ func _build_world() -> void:
 	e.ambient_light_color = Color("c9d4e6")
 	e.ambient_light_energy = 0.4
 	Look.polish_env(e, 0.3)
+	Look.studio(e, 0.9)
 	e.ssr_enabled = true
 	e.ssr_max_steps = 40
 	env_node.environment = e
@@ -190,7 +191,7 @@ func _spawn_cars() -> void:
 			if _arg("--station=") != "":
 				c["holder"].position = GP.LIFT
 			else:
-				_drive(c, [[[Vector3(0, 0, GP.DOOR_Z + 2.5), Vector3(0, 0, GP.DOOR_Z - 0.6), GP.LIFT], false]], "overview", 0.7)
+				_drive(c, GP.route_enter(), "overview", 0.7)
 				_open_door()
 		else:
 			c["holder"].position = GP.BAYS[i]
@@ -225,29 +226,26 @@ func _open_door() -> void:
 	tw.tween_property(slats, "position:y", 0.0, 1.2).set_trans(Tween.TRANS_SINE)
 
 
-## Percorso a tratti: [[punti, retromarcia], ...]. A fine corsa si passa alla modalità "then".
-func _drive(c: Dictionary, segs: Array, then: String, delay := 0.0) -> void:
+## Fa seguire alla macchina un tragitto di garage_props. A fine corsa si passa alla modalità "then".
+func _drive(c: Dictionary, route: Array, then: String, delay := 0.0) -> void:
 	var list := []
-	for sg in segs:
-		var curve := Curve3D.new()
-		var pts: Array = sg[0]
-		for k in pts.size():
-			var p: Vector3 = pts[k]
-			var tin := Vector3.ZERO
-			var tout := Vector3.ZERO
-			if k > 0 and k < pts.size() - 1:
-				var tan := ((pts[k + 1] as Vector3) - (pts[k - 1] as Vector3)) * 0.25
-				tin = -tan
-				tout = tan
-			curve.add_point(p, tin, tout)
+	for sg in route:
+		var curve := GP.curve_of(sg)
 		var length := curve.get_baked_length()
-		list.append({"curve": curve, "len": length, "dur": length / DRIVE_SPEED + 0.7, "rev": sg[1]})
+		list.append({"curve": curve, "len": length, "dur": length / DRIVE_SPEED + 0.5, "rev": sg["rev"]})
 	c["segs"] = list
 	c["seg_t"] = 0.0
 	c["delay"] = delay
 	mode = "moving"
 	pending_mode = then
 	_refresh_ui()
+
+
+func _route_time(route: Array) -> float:
+	var t := 0.0
+	for sg in route:
+		t += GP.curve_of(sg).get_baked_length() / DRIVE_SPEED + 0.5
+	return t
 
 
 func _process(delta: float) -> void:
@@ -280,13 +278,13 @@ func _step_car(c: Dictionary, delta: float) -> void:
 	var e := u * u * (3.0 - 2.0 * u)
 	var holder: Node3D = c["holder"]
 	var prev := holder.position
-	var p: Vector3 = (sg["curve"] as Curve3D).sample_baked(e * float(sg["len"]), true)
+	var ps := GP.pose(sg["curve"], e * float(sg["len"]), sg["rev"])
+	var p: Vector3 = ps[0]
 	holder.position = Vector3(p.x, holder.position.y, p.z)
 	var mv := holder.position - prev
 	mv.y = 0
 	var spd := mv.length() / maxf(delta, 0.0001)
-	if mv.length() > 0.0005:
-		c["heading"] = (-mv if sg["rev"] else mv).normalized()
+	c["heading"] = ps[1]
 	var braking := u > 0.6
 	var signed := -spd if sg["rev"] else spd
 	c["fx"].update(delta, signed, (-0.05 if braking else 0.04) * (-1.0 if sg["rev"] else 1.0), 0.0,
@@ -305,7 +303,8 @@ func _apply_headings(delta: float, snap: bool) -> void:
 		if snap:
 			holder.basis = want
 		else:
-			var k := 1.0 - exp(-8.0 * delta)
+			# la direzione viene dal percorso, che è già morbido: nessun ritardo che lasci la macchina storta
+			var k := 1.0 - exp(-40.0 * delta)
 			holder.basis = Basis(holder.basis.get_rotation_quaternion().slerp(want.get_rotation_quaternion(), k))
 
 
@@ -348,7 +347,8 @@ func _on_arrived() -> void:
 func _update_camera(delta: float) -> void:
 	var pos: Vector3
 	var look: Vector3
-	var focus := mode == "paint" or mode == "tires" or (mode == "moving" and (pending_mode == "paint" or pending_mode == "tires"))
+	# mentre la macchina si sposta la telecamera resta in alto: scende solo quando è ferma al posto
+	var focus := mode == "paint" or mode == "tires"
 	var ac := _active()
 	if focus and not ac.is_empty():
 		var t := _car_pos(ac) + Vector3(0, 0.15, 0)
@@ -357,10 +357,18 @@ func _update_camera(delta: float) -> void:
 		var right := Vector3(cos(orbit_yaw), 0, -sin(orbit_yaw))
 		pos = t + dir * orbit_dist + right * orbit_dist * 0.22
 		look = t + right * orbit_dist * 0.22
+	elif mode == "moving" and not ac.is_empty() and pending_mode != "overview":
+		# la segue dall'alto, senza passare fra muri e portone
+		look = cam_target.lerp(_car_pos(ac), 0.55)
+		pos = look + Vector3(0, cam_h * 0.85, cam_h * 0.42)
+	elif mode == "moving":
+		# scambio di macchine: si allarga per tenere in vista anche la corsia di manovra
+		look = Vector3(cam_target.x * 0.4, 0, 1.15)
+		pos = look + Vector3(0, maxf(cam_h, 10.2), maxf(cam_h, 10.2) * 0.4)
 	else:
 		cam_target.x = clampf(cam_target.x, GP.ROOM.position.x + 0.8, GP.ROOM.end.x - 0.8)
 		cam_target.z = clampf(cam_target.z, GP.ROOM.position.y + 0.4, GP.ROOM.end.y + 0.8)
-		pos = cam_target + Vector3(0, cam_h, cam_h * 0.5)
+		pos = cam_target + Vector3(0, cam_h, cam_h * 0.45)
 		look = cam_target
 	var k := 1.0 - exp(-5.0 * delta)
 	if not _cam_init:
@@ -371,6 +379,43 @@ func _update_camera(delta: float) -> void:
 	cam_look_s = cam_look_s.lerp(look, k)
 	cam.position = cam_pos_s
 	cam.look_at(cam_look_s, Vector3.UP)
+	_hide_occluders(focus)
+
+
+## Vero se un oggetto (centro e raggio) sta nel cono di vista fra l'occhio e la macchina.
+func _blocks(eye: Vector3, tgt: Vector3, c: Vector3, r: float) -> bool:
+	var dist := eye.distance_to(tgt)
+	var dir := (tgt - eye) / maxf(dist, 0.01)
+	var along := (c - eye).dot(dir)
+	if along < -r or along > dist - 0.35:
+		return false
+	return (c - eye - dir * along).length() < r + 0.9 * clampf(along / dist, 0.0, 1.0)
+
+
+## In primo piano: spariscono muri, portone e attrezzi fra telecamera e macchina, e i muri di fondo
+## si alzano fino a chiudere la visuale, così di lato si vede una stanza e non il prato.
+func _hide_occluders(focus: bool) -> void:
+	var tgt := _car_pos(_active()) + Vector3(0, 0.12, 0) if focus and not _active().is_empty() else Vector3.ZERO
+	var eye := cam.position
+	for w in props["walls"]:
+		var d: float = (eye - (w["at"] as Vector3)).dot(w["out"])
+		var nd: Node3D = w["node"]
+		nd.visible = not (focus and d > -0.35) and (focus or not w.get("near_only", false))
+		if w.get("tall", false):
+			var h := 3.4 if focus else 1.0
+			nd.scale.y = h
+			nd.position.y = GP.WALL_H * 0.5 * h
+	for s in props["booth_sides"]:
+		var d2: float = (eye - (s["at"] as Vector3)).dot(s["out"])
+		(s["node"] as Node3D).visible = not (mode == "paint" and d2 > -0.7) and not (mode == "tires")
+	(props["wide_floor"] as Node3D).visible = focus
+	for o in props["movable"]:
+		(o["node"] as Node3D).visible = not (focus and _blocks(eye, tgt, o["at"], o["r"]))
+	for i in cars.size():
+		if cars[i] != null:
+			(cars[i]["holder"] as Node3D).visible = i == Game.active_slot or not (focus and _blocks(eye, tgt, _car_pos(cars[i]), 0.95))
+	for id in props["zones"]:
+		(props["zones"][id]["label"] as Node3D).visible = not focus
 
 
 # ================================================================ input
@@ -422,7 +467,7 @@ func _view_input(ev: InputEvent) -> void:
 			if _dragging:
 				if mode == "paint" or mode == "tires":
 					orbit_yaw -= ev.relative.x * 0.008
-					orbit_pitch = clampf(orbit_pitch + ev.relative.y * 0.006, 0.12, 1.35)
+					orbit_pitch = clampf(orbit_pitch + ev.relative.y * 0.006, 0.18, 1.35)
 				elif mode == "overview" or mode == "moving":
 					var s := cam_h / 600.0
 					cam_target -= Vector3(ev.relative.x * s, 0, ev.relative.y * s)
@@ -441,7 +486,7 @@ func _zoom(f: float) -> void:
 	if mode == "paint" or mode == "tires":
 		orbit_dist = clampf(orbit_dist * f, 1.6, 6.0)
 	else:
-		cam_h = clampf(cam_h * f, 2.5, 9.5)
+		cam_h = clampf(cam_h * f, 2.5, 11.0)
 
 
 func _ground(pos: Vector2) -> Vector3:
@@ -524,7 +569,7 @@ func _tap(pos: Vector2) -> void:
 # ================================================================ azioni
 
 func _go_components() -> void:
-	get_tree().change_scene_to_file("res://scenes/workshop.tscn")
+	Game.go("res://scenes/workshop.tscn")
 
 
 func _enter_station(which: String) -> void:
@@ -535,11 +580,7 @@ func _enter_station(which: String) -> void:
 		return
 	sfx.play("tap")
 	var spot: Vector3 = GP.PAINT if which == "paint" else GP.TIRES
-	var sx := signf(spot.x)
-	_drive(c, [
-		[[GP.LIFT, GP.LIFT + Vector3(0, 0, 1.3)], true],
-		[[GP.LIFT + Vector3(0, 0, 1.3), Vector3(sx * 1.4, 0, 2.3), Vector3(spot.x, 0, 1.9), spot], false],
-	], which)
+	_drive(c, GP.route_station(spot), which)
 
 
 func _leave_station() -> void:
@@ -552,12 +593,7 @@ func _leave_station() -> void:
 	sel_sticker = -1
 	sel_ring.visible = false
 	sticker_tool = ""
-	var spot := _car_pos(c)
-	var sx := signf(spot.x)
-	_drive(c, [
-		[[spot, Vector3(spot.x, 0, 1.9), Vector3(sx * 1.4, 0, 2.3)], true],
-		[[Vector3(sx * 1.4, 0, 2.3), Vector3(sx * 0.4, 0, 2.1), GP.LIFT], false],
-	], "overview")
+	_drive(c, GP.back(GP.route_station(GP.PAINT if mode == "paint" else GP.TIRES)), "overview")
 
 
 ## Porta sul ponte la macchina del posto i: quella in uso torna al suo parcheggio.
@@ -570,11 +606,13 @@ func _bring_to_lift(i: int) -> void:
 	if c == null:
 		_go_components()
 		return
+	# una alla volta: la seconda parte solo quando la prima è ferma nel suo posto
+	var wait := 0.0
 	if not old.is_empty():
-		var bay: Vector3 = GP.BAYS[old_i]
-		_drive(old, [[[GP.LIFT, Vector3(bay.x * 0.6, 0, -0.9), bay], false]], "overview")
-	var bay_i: Vector3 = GP.BAYS[i]
-	_drive(c, [[[bay_i, Vector3(bay_i.x, 0, -1.0), GP.LIFT], true]], "overview", 0.9 if not old.is_empty() else 0.0)
+		var away := GP.route_bay(old_i)
+		_drive(old, away, "overview")
+		wait = _route_time(away) + 0.25
+	_drive(c, GP.back(GP.route_bay(i)), "overview", wait)
 	sfx.play("ok")
 
 
@@ -626,7 +664,7 @@ func _build_ui() -> void:
 	back.custom_minimum_size = Vector2(100, 44)
 	back.pressed.connect(func():
 		Game.save_game()
-		get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
+		Game.go("res://scenes/main_menu.tscn"))
 	th.add_child(back)
 	var tv := VBoxContainer.new()
 	tv.add_theme_constant_override("separation", -2)
@@ -819,6 +857,13 @@ func _fill_paint(v: VBoxContainer) -> void:
 	cpb.color = Game.body_color
 	cpb.color_changed.connect(func(c: Color): _set_paint(c))
 	pc.add_child(cpb)
+	var gx := CheckButton.new()
+	gx.text = "Grafica di serie"
+	gx.button_pressed = Game.body_gfx
+	gx.toggled.connect(func(on: bool):
+		Game.body_gfx = on
+		_rebuild_active())
+	pc.add_child(gx)
 	_section(pc, "Finitura")
 	var fg := GridContainer.new()
 	fg.columns = 3
@@ -1037,7 +1082,7 @@ func _go_race() -> void:
 		sfx.play("bad")
 		return
 	Game.save_game()
-	get_tree().change_scene_to_file("res://scenes/track_select.tscn")
+	Game.go("res://scenes/track_select.tscn")
 
 
 func _close_popup() -> void:

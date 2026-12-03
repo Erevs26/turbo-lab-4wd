@@ -271,167 +271,160 @@ def plate(name, outline, y0, thick, m, holes=()):
 
 
 # ---------------------------------------------------------------- carrozzerie
-# Ogni carrozzeria è disegnata come le auto vere: una fusoliera centrale (sezioni lungo z)
-# a cui si fondono i parafanghi sopra le ruote, le pance laterali e il cupolino.
-# Dove i volumi si incontrano restano gli spigoli netti dello stampo.
-# Poi: passaruota aperti, prese d'aria scavate con fondo nero, fari e fanali come lenti,
-# labbro anteriore, alette del diffusore, pinne.
+# Superficie unica scolpita per linee longitudinali, come nei prototipi da gara:
+#   dorso -> spalla dell'abitacolo -> valle -> cresta del parafango -> fianco -> fondo.
+# Ogni linea è una curva lungo z; le sezioni si uniscono in una gabbia di quadrilateri che poi
+# si suddivide, con spigoli vivi solo dove servono. Passaruota, prese e feritoie sono scavati.
 # Coordinate Godot relative al piano del telaio; muso a z = -HALF.
-
-from mathutils.bvhtree import BVHTree
 
 HALF = 0.735
 BOTTOM = 0.03      # la scocca appoggia sul telaio: i fianchi della vasca restano in vista
-WX = 0.45          # centro ruota (x)
-WZ = 0.41          # centro ruota (z)
-WY = 0.035         # centro ruota (y, sopra il piano del telaio)
+WX = 0.45
+WZ = 0.41
+WY = 0.035
 
-# fus: [zn, mezza larghezza, altezza al centro, altezza della spalla, esponente sezione]
-# fenders: [lato z (-1 davanti, 1 dietro), rx, ry (altezza sopra il centro ruota), rz, esponente, allungo dietro]
-# pods: pance laterali [zn0, zn1, mezza larghezza, altezza]
+# stazioni (zn): muso, ..., ruota anteriore a -0.56, centro, ruota posteriore a 0.56, coda
+ZN = [-1.0, -0.95, -0.84, -0.7, -0.56, -0.4, -0.2, 0.0, 0.2, 0.4, 0.56, 0.72, 0.88, 1.0]
+
+# spine: altezza del dorso; pod: mezza larghezza dell'abitacolo; ps: altezza della spalla;
+# val: altezza della valle; fen: altezza della cresta; out: mezza larghezza esterna; fw: larghezza del parafango
 DESIGNS = {
-    "bo_wedge": {
-        "fus": [[-1.0, 0.27, 0.03, 0.02, 3.5], [-0.86, 0.36, 0.06, 0.045, 3.5], [-0.5, 0.42, 0.1, 0.075, 3.5], [0.0, 0.42, 0.15, 0.11, 3.5],
-                [0.5, 0.44, 0.19, 0.135, 3.5], [0.86, 0.44, 0.2, 0.145, 4.0], [1.0, 0.42, 0.17, 0.13, 4.0]],
-        "fenders": [[-1, 0.085, 0.185, 0.25, 3.2, 1.5], [1, 0.09, 0.195, 0.26, 3.2, 1.2]],
-        "pods": [],
-        "canopy": [0.02, 0.28, 0.13, 0.065], "intake": True, "fins": False, "lip": True, "strakes": 3,
+    "bo_wedge": {   # prototipo a cuneo: creste tese, coda alta e tronca
+        "spine": [.058, .068, .085, .105, .125, .15, .185, .205, .212, .208, .202, .196, .19, .184],
+        "pod":   [.10, .11, .12, .13, .135, .14, .15, .155, .15, .14, .13, .12, .12, .12],
+        "ps":    [.055, .064, .08, .098, .116, .138, .166, .184, .19, .187, .182, .178, .174, .168],
+        "val":   [.05, .057, .068, .08, .09, .096, .1, .108, .12, .135, .148, .156, .16, .158],
+        "fen":   [.055, .075, .135, .195, .218, .2, .15, .126, .15, .205, .226, .218, .198, .18],
+        "out":   [.36, .42, .475, .498, .503, .498, .45, .415, .43, .492, .505, .505, .498, .48],
+        "fw":    [.12, .13, .14, .145, .145, .14, .13, .12, .13, .145, .15, .15, .145, .14],
+        "crease": [.55, .75], "canopy": [-.02, .30, .125, .062], "skirt": True, "style": "proto", "number": True, "scoop": True, "fins": False, "strakes": 4, "lip": True,
     },
-    "bo_classic": {
-        "fus": [[-1.0, 0.3, 0.06, 0.04, 2.6], [-0.85, 0.38, 0.1, 0.07, 2.6], [-0.4, 0.41, 0.14, 0.1, 2.6], [0.0, 0.4, 0.2, 0.12, 2.4],
-                [0.45, 0.41, 0.19, 0.12, 2.6], [0.85, 0.4, 0.17, 0.125, 2.8], [1.0, 0.37, 0.18, 0.13, 3.0]],
-        "fenders": [[-1, 0.085, 0.19, 0.27, 2.4, 1.3], [1, 0.09, 0.195, 0.28, 2.4, 1.15]],
-        "pods": [],
-        "canopy": [0.0, 0.3, 0.15, 0.075], "intake": True, "fins": False, "lip": False, "strakes": 0,
+    "bo_classic": {   # GT tonda anni '70: fianchi morbidi, codino rialzato
+        "spine": [.075, .095, .12, .138, .15, .172, .215, .228, .222, .205, .188, .176, .18, .198],
+        "pod":   [.16, .17, .175, .175, .17, .17, .18, .185, .18, .17, .165, .165, .17, .17],
+        "ps":    [.07, .088, .11, .126, .136, .15, .18, .192, .188, .176, .168, .165, .172, .192],
+        "val":   [.066, .082, .1, .112, .12, .124, .132, .138, .142, .148, .152, .155, .166, .188],
+        "fen":   [.07, .1, .155, .2, .216, .205, .172, .158, .172, .208, .224, .214, .196, .192],
+        "out":   [.34, .4, .46, .492, .5, .495, .465, .452, .465, .498, .508, .5, .47, .43],
+        "fw":    [.13, .14, .15, .155, .155, .15, .145, .14, .145, .155, .16, .155, .15, .14],
+        "crease": [.0, .12], "canopy": [.0, .34, .155, .07], "skirt": False, "style": "gt", "number": True, "scoop": False, "fins": False, "strakes": 0, "lip": False,
     },
-    "bo_drop": {
-        "fus": [[-1.0, 0.2, 0.05, 0.035, 2.2], [-0.8, 0.34, 0.12, 0.08, 2.2], [-0.3, 0.42, 0.21, 0.12, 2.0], [0.2, 0.42, 0.23, 0.12, 2.0],
-                [0.65, 0.36, 0.18, 0.11, 2.2], [1.0, 0.18, 0.09, 0.07, 2.4]],
-        "fenders": [[-1, 0.085, 0.185, 0.28, 2.2, 1.4], [1, 0.085, 0.19, 0.27, 2.2, 1.4]],
-        "pods": [],
-        "canopy": [-0.2, 0.32, 0.14, 0.06], "intake": False, "fins": False, "lip": False, "strakes": 0,
+    "bo_drop": {   # goccia da record: coda lunga che si chiude, parafanghi raccordati
+        "spine": [.065, .09, .13, .165, .195, .225, .242, .238, .222, .2, .178, .152, .122, .098],
+        "pod":   [.12, .14, .16, .175, .185, .19, .19, .18, .165, .15, .135, .12, .1, .08],
+        "ps":    [.062, .083, .115, .143, .168, .19, .203, .2, .187, .17, .152, .132, .108, .09],
+        "val":   [.06, .076, .098, .116, .13, .14, .146, .146, .144, .14, .134, .12, .102, .086],
+        "fen":   [.062, .09, .15, .195, .213, .203, .176, .164, .176, .205, .216, .192, .14, .095],
+        "out":   [.27, .35, .44, .486, .498, .495, .47, .46, .47, .495, .5, .478, .4, .3],
+        "fw":    [.1, .12, .145, .155, .155, .15, .145, .14, .145, .155, .155, .15, .13, .1],
+        "crease": [.0, .05], "canopy": [-.18, .36, .14, .062], "skirt": False, "style": "record", "number": True, "scoop": False, "fins": True, "strakes": 0, "lip": False,
     },
-    "bo_formula": {
-        "fus": [[-1.0, 0.07, 0.03, 0.02, 2.5], [-0.75, 0.12, 0.08, 0.05, 2.5], [-0.35, 0.17, 0.14, 0.09, 2.5], [0.0, 0.2, 0.22, 0.12, 2.4],
-                [0.45, 0.24, 0.2, 0.13, 2.6], [0.85, 0.27, 0.17, 0.12, 3.0], [1.0, 0.26, 0.16, 0.12, 3.0]],
-        "fenders": [[1, 0.09, 0.19, 0.26, 3.0, 1.2]],
-        "pods": [[-0.3, 0.45, 0.38, 0.12]],
-        "canopy": [0.02, 0.2, 0.09, 0.065], "intake": True, "fins": True, "lip": False, "strakes": 4,
+    "bo_formula": {   # monoposto: muso ad ago, ruote anteriori scoperte, pance e cofano motore stretto
+        "spine": [.05, .06, .078, .095, .112, .14, .18, .215, .25, .24, .222, .2, .18, .165],
+        "pod":   [.045, .05, .06, .07, .08, .095, .11, .11, .085, .075, .07, .07, .07, .07],
+        "ps":    [.044, .052, .066, .08, .094, .115, .142, .155, .165, .165, .16, .152, .145, .138],
+        "val":   [.04, .045, .052, .06, .066, .076, .094, .104, .112, .12, .128, .132, .13, .126],
+        "fen":   [.038, .042, .048, .054, .06, .085, .13, .138, .142, .19, .218, .212, .19, .17],
+        "out":   [.075, .085, .1, .118, .135, .22, .385, .41, .43, .49, .502, .502, .49, .46],
+        "fw":    [.018, .02, .024, .028, .032, .08, .17, .17, .17, .16, .15, .15, .15, .14],
+        "crease": [.4, .7], "canopy": [-.12, .2, .078, .05], "skirt": True, "style": "formula", "number": True, "scoop": False, "fins": True, "strakes": 4, "lip": False,
         "front_wing": True,
     },
-    "bo_shield": {
-        "fus": [[-1.0, 0.42, 0.13, 0.1, 7], [-0.85, 0.44, 0.19, 0.15, 7], [-0.3, 0.45, 0.25, 0.19, 7], [0.4, 0.45, 0.27, 0.2, 7],
-                [0.9, 0.45, 0.26, 0.19, 7], [1.0, 0.44, 0.23, 0.18, 7]],
-        "fenders": [[-1, 0.095, 0.2, 0.28, 7.0, 1.0], [1, 0.095, 0.2, 0.28, 7.0, 1.0]],
-        "pods": [],
-        "canopy": [-0.15, 0.26, 0.18, 0.05], "intake": True, "fins": False, "lip": True, "strakes": 0,
+    "bo_shield": {   # fuoristrada corazzato: volumi piatti, parafanghi squadrati
+        "spine": [.13, .142, .155, .165, .172, .19, .255, .272, .274, .272, .262, .225, .216, .208],
+        "pod":   [.2, .21, .215, .215, .215, .215, .215, .22, .22, .22, .215, .21, .21, .21],
+        "ps":    [.128, .14, .152, .162, .168, .182, .236, .256, .258, .256, .247, .216, .21, .202],
+        "val":   [.122, .13, .138, .142, .145, .15, .155, .16, .162, .164, .168, .176, .182, .182],
+        "fen":   [.13, .155, .195, .222, .228, .222, .19, .184, .19, .224, .232, .23, .22, .208],
+        "out":   [.44, .475, .502, .51, .51, .51, .485, .478, .485, .51, .512, .512, .505, .49],
+        "fw":    [.16, .165, .17, .17, .17, .17, .15, .145, .15, .17, .17, .17, .17, .165],
+        "crease": [.85, .9], "canopy": None, "skirt": True, "style": "rally", "number": True, "scoop": True, "fins": False, "strakes": 0, "lip": True,
     },
-    "bo_diffuser": {
-        "fus": [[-1.0, 0.32, 0.02, 0.015, 5], [-0.8, 0.4, 0.05, 0.035, 5], [-0.3, 0.43, 0.09, 0.065, 5], [0.3, 0.44, 0.12, 0.085, 5],
-                [0.8, 0.46, 0.13, 0.09, 5], [1.0, 0.46, 0.11, 0.085, 5]],
-        "fenders": [[-1, 0.09, 0.18, 0.26, 4.0, 1.4], [1, 0.095, 0.185, 0.27, 4.0, 1.2]],
-        "pods": [],
-        "canopy": [0.0, 0.27, 0.13, 0.05], "intake": True, "fins": True, "lip": True, "strakes": 5,
+    "bo_diffuser": {   # prototipo rasoterra: abitacolo a bolla, fianchi scavati, pinna centrale
+        "spine": [.045, .052, .064, .078, .094, .12, .155, .172, .178, .17, .158, .146, .136, .128],
+        "pod":   [.08, .085, .09, .1, .11, .12, .125, .125, .115, .1, .085, .075, .07, .07],
+        "ps":    [.043, .05, .06, .072, .086, .106, .134, .148, .15, .142, .134, .126, .12, .114],
+        "val":   [.04, .044, .05, .056, .06, .064, .068, .074, .082, .092, .1, .106, .108, .106],
+        "fen":   [.046, .066, .13, .19, .212, .19, .126, .096, .12, .195, .218, .21, .186, .16],
+        "out":   [.43, .468, .495, .505, .507, .498, .42, .365, .4, .49, .508, .51, .51, .505],
+        "fw":    [.13, .14, .145, .148, .148, .14, .12, .105, .12, .145, .15, .15, .15, .145],
+        "crease": [.5, .85], "canopy": [-.04, .27, .112, .056], "skirt": True, "style": "proto", "number": True, "scoop": False, "fins": True, "strakes": 6, "lip": True,
+        "sharkfin": True,
     },
 }
 
 
-def _lerp_station(fus, zn):
-    for k in range(len(fus) - 1):
-        a = fus[k]
-        b = fus[k + 1]
-        if zn <= b[0] or k == len(fus) - 2:
-            t = max(0.0, min(1.0, (zn - a[0]) / max(b[0] - a[0], 1e-4)))
-            t = t * t * (3 - 2 * t)
-            return [a[i] * (1 - t) + b[i] * t for i in range(5)]
-    return fus[-1]
+def _hermite(ys, zn):
+    """Curva morbida per i valori ys sulle stazioni ZN, senza sbalzi (pendenze limitate)."""
+    k = 0
+    while k < len(ZN) - 2 and zn > ZN[k + 1]:
+        k += 1
+
+    def slope(i):
+        if i == 0 or i == len(ZN) - 1:
+            return 0.0 if i else (ys[1] - ys[0]) / (ZN[1] - ZN[0])
+        a = (ys[i] - ys[i - 1]) / (ZN[i] - ZN[i - 1])
+        b = (ys[i + 1] - ys[i]) / (ZN[i + 1] - ZN[i])
+        return 0.0 if a * b <= 0 else 2 * a * b / (a + b)
+    h = ZN[k + 1] - ZN[k]
+    t = (zn - ZN[k]) / h
+    return ((2 * t ** 3 - 3 * t * t + 1) * ys[k] + (t ** 3 - 2 * t * t + t) * h * slope(k)
+            + (-2 * t ** 3 + 3 * t * t) * ys[k + 1] + (t ** 3 - t * t) * h * slope(k + 1))
 
 
-def _spow(v, e):
-    return math.copysign(abs(v) ** (2.0 / e), v)
-
-
-def loft_solid(name, fus, z0n=-1.0, z1n=1.0, nz=40, nring=28, half=HALF, x_off=0.0):
-    """Volume chiuso: sezioni superellittiche sopra, fianchi dritti fino al fondo."""
+def sculpt(d, nz=18):
+    """Solido chiuso della carrozzeria dalle linee del disegno."""
     bm = bmesh.new()
+    cl = bm.edges.layers.float.new("crease_edge")
     rings = []
     for s in range(nz + 1):
-        zn = z0n + (z1n - z0n) * s / nz
-        _, hw, yt, ys, e = _lerp_station(fus, zn)
-        if hw > 0.3:
-            hw *= 0.92           # fusoliera più stretta: i parafanghi sporgono come sulle vere
-        z = zn * half
-        pts = []
-        # metà superiore: da destra (u=1) a sinistra (u=-1), poi il fondo
-        for k in range(nring + 1):
-            a = math.pi * k / nring
-            cx = math.cos(a)
-            sy = math.sin(a)
-            x = hw * _spow(cx, e)
-            y = ys + (yt - ys) * _spow(sy, e)
-            pts.append(G(x + x_off, y, z))
-        pts.append(G(-hw * 0.97 + x_off, BOTTOM, z))
-        pts.append(G(hw * 0.97 + x_off, BOTTOM, z))
-        rings.append([bm.verts.new(p) for p in pts])
+        zn = -1 + 2 * s / nz
+        v = {k: _hermite(d[k], zn) for k in ("spine", "pod", "ps", "val", "fen", "out", "fw")}
+        z = zn * HALF
+        fo = v["out"] - 0.032
+        fi = v["out"] - v["fw"]
+        pw = min(v["pod"], fi - 0.02)
+        half = [(0.0, v["spine"]), (pw * 0.6, v["spine"] - (v["spine"] - v["ps"]) * 0.3), (pw, v["ps"]),
+                ((pw + fi) / 2, v["val"]), (fi, max(v["val"], v["fen"] - 0.022)), ((fi + fo) / 2, v["fen"]),
+                (fo, v["fen"] - 0.014), (v["out"], BOTTOM + (v["fen"] - BOTTOM) * 0.52), (v["out"] * 0.985, BOTTOM)]
+        pts = [(-x, y) for x, y in reversed(half[1:])] + half
+        rings.append([bm.verts.new(G(x, y, z)) for x, y in pts])
     n = len(rings[0])
+    mid = n // 2
     for s in range(nz):
-        a = rings[s]
-        b = rings[s + 1]
+        a, b = rings[s], rings[s + 1]
         for i in range(n):
             j = (i + 1) % n
             bm.faces.new((a[i], a[j], b[j], b[i]))
-    bm.faces.new(list(reversed(rings[0])))
-    bm.faces.new(rings[-1])
+    caps = [bm.faces.new(list(reversed(rings[0]))), bm.faces.new(rings[-1])]
+    c_pod, c_fen = d["crease"]
+    for s in range(nz):
+        for off, c in ((2, c_pod), (6, c_fen), (8, 1.0)):
+            for i in (mid - off, mid + off):
+                bm.edges.get((rings[s][i], rings[s + 1][i]))[cl] = c
+    for f in caps:
+        for e in f.edges:
+            e[cl] = 0.8
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    ob = new_obj(name, bm, ["paint"])
+    ob = new_obj("shell", bm, ["paint"])
+    md = ob.modifiers.new("sub", "SUBSURF")
+    md.levels = 2
+    apply_mods(ob)
     outward(ob)
     return ob
-
-
-def superellipsoid(name, center, radii, e, tail=1.0, m="paint", seg=28, rings=18):
-    bm = bmesh.new()
-    bmesh.ops.create_uvsphere(bm, u_segments=seg, v_segments=rings, radius=1.0)
-    cx, cy, cz = center
-    rx, ry, rz = radii
-    for v in bm.verts:
-        gx, gy, gz = v.co.x, v.co.z, -v.co.y           # Godot
-        gx, gy, gz = _spow(gx, e) * rx, _spow(gy, e) * ry, _spow(gz, e) * rz
-        if gz > 0:
-            gz *= tail
-        v.co = G(cx + gx, cy + gy, cz + gz)
-    ob = new_obj(name, bm, [m])
-    outward(ob)
-    return ob
-
-
-def union(ob, other):
-    boolean(ob, other, "UNION")
 
 
 def _bvh(ob):
-    dg = bpy.context.evaluated_depsgraph_get()
-    return BVHTree.FromObject(ob, dg)
+    return BVHTree.FromObject(ob, bpy.context.evaluated_depsgraph_get())
 
 
 def surface_at(ob, x, z, from_side=0.0, y=None):
     """Punto e normale della scocca (Godot) sotto (x, z) dall'alto, o dal fianco se from_side != 0."""
     tree = _bvh(ob)
     if from_side == 0.0:
-        o = G(x, 1.0, z)
-        d = G(0, -1, 0)
+        hit = tree.ray_cast(G(x, 1.0, z), G(0, -1, 0))
     else:
-        o = G(from_side * 2.0, y, z)
-        d = G(-from_side, 0, 0)
-    hit = tree.ray_cast(o, d)
-    if hit[0] is None:
-        return None
-    p, n = hit[0], hit[1]
-    return (p.x, p.z, -p.y), (n.x, n.z, -n.y)
-
-
-def surface_back(ob, x, y, from_z):
-    tree = _bvh(ob)
-    hit = tree.ray_cast(G(x, y, from_z), G(0, 0, -math.copysign(1, from_z)))
+        hit = tree.ray_cast(G(from_side * 2.0, y, z), G(-from_side, 0, 0))
     if hit[0] is None:
         return None
     p, n = hit[0], hit[1]
@@ -445,14 +438,32 @@ def oriented_box(name, size, pos, normal, m, up_hint=(0, 0, -1), sink=0.0):
     hint = Vector(G(*up_hint)).normalized()
     if abs(n.dot(hint)) > 0.95:
         hint = Vector((1, 0, 0))
-    # asse "y Godot" del pezzo = z Blender del pezzo
-    zb = n
     yb = (hint - n * hint.dot(n)).normalized()
-    xb = yb.cross(zb)
-    rot = Matrix((xb, yb, zb)).transposed().to_4x4()
-    ob.matrix_world = Matrix.Translation(G(*pos) - n * sink) @ rot
+    xb = yb.cross(n)
+    ob.matrix_world = Matrix.Translation(G(*pos) - n * sink) @ Matrix((xb, yb, n)).transposed().to_4x4()
     activate(ob)
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    return ob
+
+
+def cut_on(shell, size, x, z, m="trim"):
+    h = surface_at(shell, x, z)
+    if h and h[1][1] > 0.3:
+        boolean(shell, oriented_box("cut", size, h[0], h[1], m))
+
+
+def dome(name, center, r, m, e=1.0, rear=1.0, seg=20, rings=12):
+    """Mezza bolla (solo la parte sopra il centro)."""
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=seg, v_segments=rings, radius=1.0)
+    for v in bm.verts:
+        x, y, z = v.co.x, max(v.co.z, -0.15), -v.co.y
+        z *= rear if z > 0 else 1.0
+        # parabrezza inclinato: davanti la bolla sale più piano
+        y *= 1.0 - 0.18 * max(0.0, -z)
+        v.co = G(center[0] + x * r[0], center[1] + y * r[1], center[2] + z * r[2])
+    ob = new_obj(name, bm, [m])
+    outward(ob)
     return ob
 
 
@@ -460,120 +471,168 @@ def body(spec):
     reset()
     bid = spec["id"]
     d = DESIGNS[bid]
-    shell = loft_solid("shell", d["fus"])
-    for side_z, rx, ry, rz, e, tail in d["fenders"]:
-        top = WY + ry
-        for sx in (-1, 1):
-            # parafango: rigonfiamento che parte dal fondo e copre la ruota dall'alto
-            # parafango aderente: esce appena oltre la gomma e la copre di poco
-            top = WY + min(ry, 0.2) - 0.03
-            f = superellipsoid("fender", (sx * (WX - 0.045), BOTTOM, side_z * WZ), (rx + 0.01, top - BOTTOM, rz * 1.05), e, tail)
-            union(shell, f)
-    for zn0, zn1, hw, h in d["pods"]:
-        pod = loft_solid("pod", [[zn0, hw * 0.75, h * 0.7, h * 0.5, 4], [(zn0 + zn1) / 2, hw, h, h * 0.75, 4], [zn1, hw * 0.85, h * 0.85, h * 0.6, 4]],
-                         zn0, zn1, nz=16, nring=20)
-        union(shell, pod)
-    if d.get("front_wing"):
-        fw = loft_solid("fwing", [[-1.0, 0.48, 0.035, 0.025, 6], [-0.86, 0.48, 0.03, 0.02, 6]], -1.0, -0.86, nz=4, nring=12)
-        union(shell, fw)
-        for sx in (-1, 1):
-            union(shell, box("endplate", (0.014, 0.08, 0.15), (sx * 0.48, 0.0, -HALF * 0.93), "paint", bevel=0.004))
-    # tutto ciò che scende sotto il fondo si taglia
-    union_cut = box("floorcut", (3, 1, 3), (0, BOTTOM - 0.5, 0), "paint")
-    boolean(shell, union_cut)
-    # passaruota aperti
+    shell = sculpt(d)
+    ex = []
+    # passaruota: il taglio entra solo fino alla vasca
     for sz in (-1, 1):
         for sx in (-1, 1):
-            c = cyl("arch", 0.148, 0.34, (sx * (WX + 0.08), WY, sz * WZ), "trim", axis="x", seg=48)
-            boolean(shell, c)
-    # prese d'aria laterali dietro le ruote anteriori: scavate, con fondo nero
-    inserts = []
-    if d["intake"]:
-        zi = -WZ + 0.27
+            boolean(shell, cyl("arch", 0.16, 0.4, (sx * 0.57, WY, sz * WZ), "trim", axis="x", seg=40))
+    # fessure dei pannelli (cofano, abitacolo, cofano motore)
+    for zn in (-0.36, 0.34):
+        z = zn * HALF
+        pts = [surface_at(shell, x * 0.02, z) for x in range(-20, 21)]
+        # una lama sottile che segue il profilo: si taglia con un nastro
+        bm = bmesh.new()
+        rows = []
+        for a in pts:
+            if a is None:
+                continue
+            (x, y, _), _n = a
+            rows.append([bm.verts.new(G(x, y + dy, z + dz)) for dy, dz in ((-0.005, -0.0016), (0.03, -0.0016), (0.03, 0.0016), (-0.005, 0.0016))])
+        for a, b in zip(rows, rows[1:]):
+            for i in range(4):
+                bm.faces.new((a[i], a[(i + 1) % 4], b[(i + 1) % 4], b[i]))
+        bm.faces.new(rows[0]); bm.faces.new(list(reversed(rows[-1])))
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        boolean(shell, new_obj("seam", bm, ["trim"]))
+    st = d["style"]
+    # sfoghi sopra i passaruota e griglie
+    if st in ("proto", "rally"):
         for sx in (-1, 1):
-            hit = surface_at(shell, 0, zi, from_side=sx, y=0.08)
-            if hit:
-                (px, py, pz), _ = hit
-                cut = box("intake", (0.08, 0.055, 0.15), (px, py + 0.01, pz), "trim", rot=(0, 0, 0), bevel=0.006)
-                boolean(shell, cut)
-                inserts.append(box("intake_in", (0.01, 0.05, 0.14), (px - sx * 0.035, py + 0.01, pz), "trim"))
-    # dettagli stampati: feritoie sul cofano, griglia sul cofano motore, linee dei pannelli
+            for k in range(4):
+                cut_on(shell, (0.075, 0.03, 0.011), sx * 0.425, (-0.56 * HALF) - 0.035 + k * 0.023)
+    n_l = {"proto": 6, "gt": 7, "record": 4, "formula": 0, "rally": 5}[st]
+    for k in range(n_l):
+        cut_on(shell, (0.2 - k * 0.008, 0.026, 0.01), 0.0, HALF * 0.46 + k * 0.026)
+    if st in ("gt", "rally"):
+        for sx in (-1, 1):
+            cut_on(shell, (0.07, 0.03, 0.022), sx * 0.19, -HALF * 0.5)
+    # prese d'aria sui fianchi, con lamelle
     for sx in (-1, 1):
-        hit = surface_at(shell, sx * 0.14, -HALF * 0.45)
-        if hit:
-            p, n = hit
+        z = -0.02 if st != "formula" else -0.16
+        h = surface_at(shell, 0, z, from_side=sx, y=0.085)
+        if h:
+            (px, py, pz), _n = h
+            boolean(shell, box("intake", (0.07, 0.042, 0.15), (px, 0.085, pz), "trim", rot=(0, 0, 0), bevel=0.008))
             for k in range(3):
-                pz = p[2] + (k - 1) * 0.045
-                h2 = surface_at(shell, sx * 0.14, pz)
-                if h2:
-                    cut = oriented_box("vent", (0.13, 0.04, 0.018), h2[0], h2[1], "trim", sink=0.0)
-                    boolean(shell, cut)
-    for k in range(5):
-        zz = HALF * 0.48 + k * 0.045
-        h2 = surface_at(shell, 0, zz)
-        if h2:
-            cut = oriented_box("louver", (0.3, 0.03, 0.016), h2[0], h2[1], "trim")
-            boolean(shell, cut)
-    for zz in (-HALF * 0.62, HALF * 0.3):
-        h2 = surface_at(shell, 0, zz)
-        if h2:
-            cut = box("panel", (1.4, 0.4, 0.006), (0, h2[0][1] + 0.196, zz), "paint")
-            boolean(shell, cut)
+                ex.append(box("slat", (0.004, 0.038, 0.012), (px - sx * 0.016, 0.085, pz - 0.045 + k * 0.045), "paint_dark", rot=(0, sx * 35, 0)))
+    # muso: bocca con griglia
+    yn = d["spine"][0]
+    if st != "formula":
+        wn = d["out"][0]
+        hh = max(0.016, (yn - BOTTOM) * 0.5)
+        boolean(shell, box("mouth", (wn * 1.15, hh, 0.07), (0, BOTTOM + (yn - BOTTOM) * 0.46, -HALF), "trim", bevel=0.004))
+        for k in range(9):
+            ex.append(box("bar", (0.004, hh, 0.006), ((k - 4) * wn * 0.125, BOTTOM + (yn - BOTTOM) * 0.46, -HALF + 0.018), "chrome"))
+    # gruppi ottici: nicchia nera, anello cromato e lente
+    lx = {"proto": 0.40, "gt": 0.36, "record": 0.36, "rally": 0.40}.get(st)
+    if lx:
+        for sx in (-1, 1):
+            lz = -HALF * 0.885
+            h = surface_at(shell, sx * lx, lz)
+            if h:
+                p, nn = h
+                boolean(shell, oriented_box("hole", (0.088, 0.03, 0.06), p, nn, "trim"))
+                for k in (-1, 1):
+                    q = (p[0] + k * 0.021, p[1], p[2])
+                    for r, t, m, sk in ((0.0185, 0.012, "chrome", 0.009), (0.0145, 0.014, "light_head", 0.007)):
+                        c = cyl("lamp", r, t, (0, 0, 0), m, seg=20)
+                        nb = Vector(G(*nn)).normalized()
+                        c.matrix_world = Matrix.Translation(G(*q) - nb * sk) @ nb.to_track_quat("Z", "Y").to_matrix().to_4x4()
+                        activate(c)
+                        bpy.ops.object.transform_apply(location=True, rotation=True)
+                        ex.append(c)
+    # coda: pannello nero con fanali tondi e rete
+    yt = min(d["fen"][-1], d["spine"][-1], d["val"][-1], d["ps"][-1])
+    wt = d["out"][-1]
+    ym = BOTTOM + (yt - BOTTOM) * 0.56
+    hr = (yt - BOTTOM) * 0.52
+    boolean(shell, box("rear", (wt * 1.72, hr, 0.03), (0, ym, HALF), "trim", bevel=0.004))
+    for k in range(13):
+        ex.append(box("mesh", (0.003, hr, 0.004), ((k - 6) * wt * 0.08, ym, HALF - 0.011), "frp"))
     for sx in (-1, 1):
-        cut = box("line", (0.012, 0.007, HALF * 1.1), (sx * 0.42, 0.1, 0.0), "paint")
-        boolean(shell, cut)
-    # fari: lenti incassate sul muso
-    lenses = []
-    for sx in (-1, 1):
-        hit = surface_at(shell, sx * 0.2, -HALF * 0.82)
-        if hit:
-            p, n = hit
-            lenses.append(oriented_box("head", (0.1, 0.018, 0.05), p, n, "light_head", sink=0.004))
-    # fanali: sulla coda
-    for sx in (-1, 1):
-        for yy in (0.11, 0.08, 0.05):
-            hit = surface_back(shell, sx * 0.22, yy, 2.0)
-            if hit:
-                p, n = hit
-                lenses.append(oriented_box("tail", (0.13, 0.016, 0.03), p, n, "light_tail", up_hint=(0, 1, 0), sink=0.004))
-                break
+        for k in (0, 1):
+            r = min(0.021, hr * 0.42)
+            x = sx * (wt * 0.74 - k * r * 2.5)
+            ex.append(cyl("ring", r, 0.014, (x, ym, HALF - 0.006), "chrome", axis="z", seg=20))
+            ex.append(cyl("tail", r * 0.8, 0.018, (x, ym, HALF - 0.005), "light_tail", axis="z", seg=20))
     smooth(shell, 32)
     objs = [shell]
-    # cupolino in vetro scuro
-    cz, cl, cw, chh = d["canopy"]
-    hit = surface_at(shell, 0, cz * HALF)
-    if hit:
-        base = hit[0][1] - 0.015
-        can = superellipsoid("canopy", (0, base, cz * HALF), (cw, chh + 0.015, cl * HALF), 2.4, 1.35, "glass", seg=32, rings=20)
-        cut = box("cancut", (1, 1, 2), (0, base - 0.5, 0), "glass")
-        boolean(can, cut)
-        smooth(can, 60)
+    # abitacolo
+    if d["canopy"]:
+        cz, cl, cw, ch = d["canopy"]
+        h = surface_at(shell, 0, cz * HALF)
+        base = h[0][1] - 0.03
+        ex.append(dome("frame", (0, base, cz * HALF), (cw * 1.07, ch + 0.022, cl * HALF * 1.05), "trim", rear=1.35))
+        can = dome("canopy", (0, base, cz * HALF), (cw, ch + 0.034, cl * HALF), "glass", rear=1.35, seg=28, rings=16)
+        smooth(can, 80)
         objs.append(can)
-    extras = inserts + lenses
+        for sx in (-1, 1):   # montante centrale e specchi
+            ex.append(box("mir_arm", (0.05, 0.005, 0.008), (sx * (cw + 0.03), base + 0.045, cz * HALF - cl * HALF * 0.55), "trim"))
+            ex.append(box("mirror", (0.034, 0.018, 0.014), (sx * (cw + 0.06), base + 0.05, cz * HALF - cl * HALF * 0.55), "paint", bevel=0.004))
+        ex.append(box("wiper", (0.004, 0.003, cl * HALF * 0.5), (0.0, base + (ch + 0.03) * 0.83, cz * HALF - cl * HALF * 0.62), "trim", rot=(-24, 14, 0)))
+    else:
+        # cabina squadrata: parabrezza, lunotto e finestrini piatti incassati
+        for zz, sz, tilt in ((-0.30, 0.10, 52), (0.63, 0.09, -38)):
+            h = surface_at(shell, 0, zz * HALF)
+            if h:
+                ex.append(oriented_box("win", (0.34, 0.008, sz), h[0], h[1], "glass", sink=0.0))
+        for sx in (-1, 1):
+            for zz, ln in ((-0.02, 0.17), (0.3, 0.17)):
+                h = surface_at(shell, 0, zz * HALF, from_side=sx, y=0.225)
+                if h:
+                    ex.append(oriented_box("win", (ln, 0.006, 0.04), h[0], h[1], "glass", up_hint=(0, 1, 0)))
+        # barra fari sul tetto
+        ex.append(box("bar", (0.34, 0.01, 0.012), (0, 0.283, -0.11), "trim"))
+        for k in range(4):
+            ex.append(cyl("roof", 0.02, 0.022, (-0.12 + k * 0.08, 0.298, -0.12), "trim", axis="z", seg=18))
+            ex.append(cyl("roofl", 0.016, 0.024, (-0.12 + k * 0.08, 0.298, -0.122), "light_head", axis="z", seg=18))
+    # fermi del cofano, presa d'aria a periscopio, perno della carrozzeria
+    for sx in (-1, 1):
+        for zn in (-0.42, 0.4):
+            h = surface_at(shell, sx * 0.2, zn * HALF)
+            if h:
+                ex.append(cyl("pin", 0.007, 0.01, h[0], "chrome", seg=12))
+    if d["scoop"]:
+        h = surface_at(shell, 0, HALF * 0.33)
+        y = h[0][1]
+        ex.append(box("scoop", (0.11, 0.045, 0.17), (0, y + 0.012, HALF * 0.35), "paint", rot=(-7, 0, 0), bevel=0.012))
+        ex.append(box("scoop_in", (0.086, 0.026, 0.01), (0, y + 0.02, HALF * 0.35 - 0.083), "trim", rot=(-7, 0, 0), bevel=0.003))
     if d["fins"]:
         for sx in (-1, 1):
-            hit = surface_at(shell, sx * 0.3, HALF * 0.72)
-            if hit:
-                y = hit[0][1]
-                extras.append(box("fin", (0.016, 0.11, 0.24), (sx * 0.3, y + 0.04, HALF * 0.74), "paint", rot=(-14, 0, 0), bevel=0.005))
+            h = surface_at(shell, sx * 0.4, HALF * 0.78)
+            if h:
+                ex.append(box("fin", (0.008, 0.07, 0.2), (sx * 0.4, h[0][1] + 0.02, HALF * 0.8), "paint", rot=(-9, 0, 0), bevel=0.003))
+    if d.get("sharkfin"):
+        ex.append(box("shark", (0.008, 0.075, 0.3), (0, 0.185, HALF * 0.6), "paint", rot=(10, 0, 0), bevel=0.003))
+    if d.get("front_wing"):
+        for k, (y, z, c) in enumerate(((-0.0 + 0.036, -HALF * 0.97, 0.1), (0.058, -HALF * 0.9, 0.06))):
+            w = airfoil_mesh("fw", 0.94, c, c * 0.12, "paint" if k == 0 else "paint_dark")
+            w.location = G(0, y, z)
+            activate(w); bpy.ops.object.transform_apply(location=True)
+            ex.append(w)
+        for sx in (-1, 1):
+            ex.append(box("ep", (0.008, 0.06, 0.16), (sx * 0.475, 0.05, -HALF * 0.94), "paint_dark", bevel=0.003))
+            ex.append(box("susp", (0.2, 0.007, 0.012), (sx * 0.24, 0.07, -WZ), "chrome", rot=(0, 0, sx * -6)))
     if d["lip"]:
-        extras.append(box("splitter", (0.6, 0.012, 0.1), (0, BOTTOM + 0.006, -HALF + 0.03), "trim", bevel=0.004))
+        ex.append(box("splitter", (d["out"][0] * 2.02, 0.008, 0.1), (0, BOTTOM - 0.003, -HALF + 0.022), "frp", bevel=0.003))
+    if d["skirt"]:
+        for sx in (-1, 1):
+            ex.append(box("skirt", (0.012, 0.014, 0.4), (sx * (min(d["out"][6:9]) - 0.004), BOTTOM + 0.004, 0.0), "frp", bevel=0.003))
     for k in range(d["strakes"]):
-        x = -0.24 + 0.48 * (k + 0.5) / d["strakes"]
-        extras.append(box("strake", (0.01, 0.05, 0.16), (x, BOTTOM + 0.03, HALF - 0.07), "trim"))
-    if extras:
-        trim = join(extras, "trim")
-        smooth(trim, 30)
-        objs.append(trim)
+        x = -0.26 + 0.52 * (k + 0.5) / d["strakes"]
+        ex.append(box("strake", (0.006, 0.032, 0.13), (x, BOTTOM + 0.012, HALF - 0.045), "frp"))
+    trim = join(ex, "trim")
+    smooth(trim, 35)
+    objs.append(trim)
     bake_ao(objs)
     export(os.path.join(OUT, "bodies", bid + ".glb"), objs)
-    # altezza della coda per appoggiare l'alettone
     meta_path = os.path.join(OUT, "bodies", "meta.json")
     meta = json.load(open(meta_path)) if os.path.exists(meta_path) else {}
     tails = {}
     for zn in (0.75, 0.8, 0.85, 0.9):
-        hit = surface_at(shell, 0, zn * HALF)
-        tails[str(zn)] = round(hit[0][1], 4) if hit else 0.15
+        h = surface_at(shell, 0.14, zn * HALF)
+        tails[str(zn)] = round(h[0][1], 4) if h else 0.15
     meta[bid] = {"tail": tails}
     json.dump(meta, open(meta_path, "w"), indent=1)
 
@@ -597,7 +656,7 @@ def airfoil_mesh(name, span, chord, thick, m):
     for s in range(sections + 1):
         x = -span / 2 + span * s / sections
         # leggera freccia verso l'esterno
-        sweep = abs(x) / (span / 2) * chord * 0.15
+        sweep = 0.0
         rings.append([bm.verts.new(G(x, y, z + sweep)) for z, y in prof])
     for s in range(sections):
         for i in range(len(prof)):
@@ -635,8 +694,6 @@ def wing(spec):
             bm.to_mesh(o.data)
             bm.free()
             parts.append(o)
-            # supporto a collo di cigno
-            parts.append(box("strut", (0.018, h, 0.035), (side * span * 0.28, h * 0.5 - 0.05, chord * 0.1), "trim", rot=(-10, 0, 0), bevel=0.004))
     else:
         lip = airfoil_mesh("lip", span, chord, chord * 0.18, "paint_dark")
         lip.rotation_euler = (math.radians(15), 0, 0)
@@ -774,9 +831,6 @@ def chassis(spec):
             parts.append(cyl("bush", 0.022, 0.03, (side * (tw + 0.06), 0.035, zz), "chrome", axis="x", seg=16))
     for zz in (z0, z1):
         parts.append(box("cross", (tw * 2, 0.06, 0.022), (0, 0.0, zz), "chassis", bevel=0.004))
-    # assali
-    for zz in (-wz, wz):
-        parts.append(cyl("axle", 0.011, wx * 2 - 0.02, (0, 0.035, zz), "chrome", axis="x", seg=10))
     # paraurti anteriore e posteriore con piastre dei rullini (vetronite)
     for s in (-1, 1):
         zb = s * rz
@@ -788,7 +842,7 @@ def chassis(spec):
         parts.append(plate("stay", outline, -0.012, 0.012, "frp",
                            holes=[(x, zb + s * 0.005, 0.012) for x in (-0.25, -0.12, 0.0, 0.12, 0.25)]))
         # paraurti in plastica sotto la piastra
-        parts.append(box("bumper", (rx * 1.6, 0.04, 0.04), (0, -0.035, s * (hl - 0.03)), "chassis", bevel=0.01))
+        parts.append(box("bumper", (rx * 1.5, 0.026, 0.03), (0, -0.035, s * (hl - 0.03)), "chassis", bevel=0.01))
         # viti della piastra
         for x in (-tw * 0.7, tw * 0.7):
             parts.append(cyl("screw", 0.014, 0.008, (x, 0.004, zin + s * 0.04), "chrome", seg=6))
@@ -863,30 +917,23 @@ def tire_m(pos, r=0.32, w=0.22, rot_axis="x", rim="metal_gray"):
 
 
 def g_lift():
+    """Ponte a forbice incassato nel pavimento: due pedane a filo, niente colonne né bracci
+    che urtino la macchina. Accanto, la colonnina dei comandi."""
     reset()
     p = []
     for sx in (-1, 1):
-        x = sx * 2.0
-        p.append(B((0.55, 0.02, 0.6), (x, 0.01, 0), "metal_dark"))
-        p.append(B((0.32, 2.9, 0.32), (x, 1.47, 0), "metal_blue", bevel=0.02))
-        p.append(B((0.12, 2.6, 0.08), (x - sx * 0.17, 1.4, 0), "metal_dark"))
-        p.append(C(0.05, 1.2, (x + sx * 0.12, 0.7, 0.18), "steel"))
-        # carrello e bracci con tamponi
-        p.append(B((0.24, 0.35, 0.3), (x - sx * 0.25, 0.42, 0), "metal_blue", bevel=0.015))
+        x = sx * 1.29
+        p.append(B((0.72, 0.012, 4.9), (x, 0.004, 0), "metal_dark", bevel=0.0))
+        p.append(B((0.62, 0.016, 4.8), (x, 0.006, 0), "metal_gray", bevel=0.0))
+        for k in range(24):
+            p.append(B((0.56, 0.006, 0.03), (x, 0.016, -2.3 + k * 0.2), "metal_dark", bevel=0.0))
         for sz in (-1, 1):
-            ang = sx * sz * 32
-            ln = 1.2
-            mid = (x - sx * 0.35 - sx * math.cos(math.radians(32)) * ln / 2, 0.34, sz * math.sin(math.radians(32)) * ln / 2)
-            p.append(B((0.12, 0.08, ln), mid, "yellow", rot=(0, ang + sx * 90 - sx * 90 * 0, 0)))
-            px = x - sx * 0.35 - sx * math.cos(math.radians(32)) * ln
-            pz = sz * math.sin(math.radians(32)) * ln
-            p.append(C(0.07, 0.06, (px, 0.41, pz), "rubber"))
-    # pedana di collegamento a pavimento (ponte senza traversa in alto)
-    p.append(B((3.6, 0.03, 0.3), (0, 0.015, -0.45), "metal_dark", bevel=0.01))
-    # centralina oleodinamica
-    p.append(C(0.12, 0.4, (2.35, 1.3, -0.2), "metal_dark", axis="y"))
-    p.append(B((0.25, 0.35, 0.18), (2.35, 0.9, -0.2), "metal_gray"))
-    p.append(B((0.12, 0.16, 0.02), (2.0, 1.2, 0.17), "white"))
+            for k in range(6):
+                p.append(B((0.1, 0.007, 0.12), (x - 0.26 + k * 0.104, 0.0165, sz * 2.36), "yellow" if k % 2 else "metal_dark", bevel=0.0))
+    p.append(B((0.34, 1.15, 0.26), (6.2, 0.575, -5.4), "metal_blue", bevel=0.02))
+    p.append(B((0.26, 0.3, 0.02), (6.2, 0.95, -5.265), "metal_dark", bevel=0.005))
+    for k, m in enumerate(("green", "metal_red", "yellow")):
+        p.append(C(0.025, 0.03, (6.12 + k * 0.08, 0.98, -5.25), m, axis="z", seg=12))
     save_prop("lift", [_finish_prop("lift", p)])
 
 
@@ -1100,33 +1147,31 @@ def g_drums():
 
 
 def g_booth():
-    """Cabina di verniciatura 4,5 x 7,2 m senza tetto (si vede dall'alto)."""
+    """Cabina di verniciatura 4,5 x 7,2 m senza tetto. Ogni lato è un oggetto a parte:
+    il gioco nasconde quelli che stanno davanti alla telecamera."""
     reset()
     w, d, h = 4.5, 7.2, 2.8
-    p = []
-    for sx in (-1, 1):
+    objs = []
+    for sx, nm in ((-1, "side_l"), (1, "side_r")):
+        p = [B((0.12, h, 0.12), (sx * w / 2, h / 2, sz * d / 2), "white") for sz in (-1, 0, 1)]
+        p.append(B((0.14, 0.14, d), (sx * w / 2, h, 0), "white"))
+        p.append(B((0.1, 0.35, d), (sx * w / 2, 0.18, 0), "white"))
         for sz in (-1, 0, 1):
-            p.append(B((0.12, h, 0.12), (sx * w / 2, h / 2, sz * d / 2), "white", bevel=0.01))
-        p.append(B((0.14, 0.14, d), (sx * w / 2, h, 0), "white", bevel=0.01))
-    for sz in (-1, 1):
-        p.append(B((w, 0.14, 0.14), (0, h, sz * d / 2), "white", bevel=0.01))
-    # parete di fondo con i filtri di aspirazione
-    p.append(B((w - 0.1, h - 0.1, 0.08), (0, h / 2, -d / 2 + 0.02), "metal_gray"))
+            p.append(B((0.1, 1.5, 0.62), (sx * (w / 2 - 0.02), 1.6, sz * 2.3), "metal_gray"))
+            p.append(B((0.04, 1.36, 0.5), (sx * (w / 2 - 0.08), 1.6, sz * 2.3), "lamp", bevel=0.005))
+        p.append(B((0.02, h - 0.4, d - 0.2), (sx * w / 2, h / 2 + 0.15, 0), "glass", bevel=0.0))
+        objs.append(_finish_prop(nm, p))
+    objs.append(_finish_prop("front", [B((w, 0.14, 0.14), (0, h, d / 2), "white")]))
+    p = [B((w, 0.14, 0.14), (0, h, -d / 2), "white"), B((w - 0.1, h - 0.1, 0.08), (0, h / 2, -d / 2 + 0.02), "metal_gray")]
     for i in range(3):
         for j in range(2):
-            p.append(B((1.2, 0.9, 0.04), (-1.4 + i * 1.4, 0.7 + j * 1.1, -d / 2 + 0.08), "metal_dark", bevel=0.01))
+            x, y = -1.4 + i * 1.4, 0.7 + j * 1.1
+            p.append(B((1.2, 0.9, 0.04), (x, y, -d / 2 + 0.08), "metal_dark"))
+            for k in range(6):
+                p.append(B((1.1, 0.03, 0.03), (x, y - 0.36 + k * 0.145, -d / 2 + 0.11), "metal_gray", rot=(35, 0, 0), bevel=0.0))
     p.append(B((1.0, 0.6, 1.2), (0, h + 0.25, -d / 2 - 0.4), "metal_gray", bevel=0.02))
-    # plafoniere sulle pareti
-    lamps = []
-    for sx in (-1, 1):
-        for sz in (-1, 0, 1):
-            lamps.append(B((0.06, 1.3, 0.5), (sx * (w / 2 - 0.08), 1.6, sz * 2.3), "lamp", bevel=0.005))
-    frame = _finish_prop("booth", p + lamps)
-    glass = []
-    for sx in (-1, 1):
-        glass.append(B((0.02, h - 0.2, d - 0.2), (sx * w / 2, h / 2, 0), "glass", bevel=0.0))
-    gl = _finish_prop("glass", glass)
-    save_prop("booth", [frame, gl])
+    objs.append(_finish_prop("back", p))
+    save_prop("booth", objs)
 
 
 def g_door():
@@ -1149,10 +1194,162 @@ GARAGE = [g_lift, g_chest, g_bench, g_changer, g_balancer, g_compressor, g_jack,
           g_lockers, g_shelf, g_drums, g_booth, g_door]
 
 
+# ---------------------------------------------------------------- banco dell'officina
+# Attrezzi in scala con la macchinina vera (1 unità = 100 mm), origine sul piano del tavolo.
+
+def _bench_save(name, parts):
+    ob = join(parts, name)
+    smooth(ob, 35)
+    bake_ao([ob])
+    export(os.path.join(OUT, "bench", name + ".glb"), [ob])
+
+
+def t_multimeter():
+    reset()
+    p = [B((0.95, 0.42, 1.9), (0, 0.22, 0), "yellow", bevel=0.09), B((0.8, 0.43, 1.72), (0, 0.235, 0), "metal_dark", bevel=0.06)]
+    p.append(B((0.66, 0.02, 0.42), (0, 0.455, -0.55), "lcd", bevel=0.01))
+    segs = {"7": "abc", "4": "bcfg", "0": "abcdef"}
+    pos = {"a": (0, -0.1, 1), "b": (0.05, -0.05, 0), "c": (0.05, 0.05, 0), "d": (0, 0.1, 1), "e": (-0.05, 0.05, 0), "f": (-0.05, -0.05, 0), "g": (0, 0, 1)}
+    for i, ch in enumerate("740"):
+        for s in segs[ch]:
+            x, z, hor = pos[s]
+            p.append(B((0.075, 0.004, 0.014) if hor else (0.014, 0.004, 0.075), (-0.17 + i * 0.17 + x, 0.467, -0.55 + z), "trim", bevel=0.0))
+    p.append(C(0.27, 0.07, (0, 0.47, 0.12), "metal_dark", seg=40))
+    p.append(B((0.07, 0.06, 0.48), (0, 0.52, 0.12), "metal_gray", rot=(0, 35, 0), bevel=0.02))
+    for k in range(14):
+        a = k * math.tau / 14
+        p.append(B((0.012, 0.004, 0.04), (math.sin(a) * 0.33, 0.452, 0.12 + math.cos(a) * 0.33), "white", rot=(0, math.degrees(a), 0), bevel=0.0))
+    for x, m in ((-0.24, "trim"), (0, "trim"), (0.24, "metal_red")):
+        p.append(C(0.075, 0.05, (x, 0.46, 0.68), m, seg=20))
+        p.append(C(0.04, 0.052, (x, 0.462, 0.68), "chrome", seg=16))
+    _bench_save("multimeter", p)
+
+
+def t_solder():
+    reset()
+    p = [B((1.35, 1.05, 1.5), (0, 0.55, 0), "metal_dark", bevel=0.06), B((1.22, 0.9, 0.03), (0, 0.56, 0.75), "metal_gray", bevel=0.02)]
+    p.append(B((0.6, 0.26, 0.02), (-0.2, 0.76, 0.775), "screen", bevel=0.01))
+    p.append(C(0.15, 0.12, (0.36, 0.45, 0.8), "trim", axis="z", seg=30))
+    p.append(B((0.02, 0.1, 0.02), (0.36, 0.52, 0.865), "white", bevel=0.0))
+    p.append(C(0.06, 0.06, (-0.35, 0.32, 0.78), "chrome", axis="z", seg=16))
+    for k in range(6):
+        p.append(B((0.9, 0.01, 0.03), (0, 1.08, -0.45 + k * 0.14), "trim", bevel=0.0))
+    # supporto a molla con lo stilo e spugna
+    p.append(B((0.8, 0.12, 1.25), (1.35, 0.06, 0.1), "metal_dark", bevel=0.03))
+    p.append(B((0.5, 0.06, 0.4), (1.35, 0.13, 0.45), "sponge", bevel=0.02))
+    for k in range(11):
+        t = k / 10
+        ob = lathe("coil", [(0.16, 0.0, "steel"), (0.175, 0.012, "steel"), (0.16, 0.024, "steel"), (0.145, 0.012, "steel")], 20, None, axis="y")
+        ob.rotation_euler = (math.radians(-35), 0, 0)
+        ob.location = G(1.35, 0.35 + t * 0.4, -0.3 + t * 0.28)
+        activate(ob); bpy.ops.object.transform_apply(location=True, rotation=True)
+        p.append(ob)
+    iron = [C(0.085, 0.75, (0, 0.95, 0), "metal_blue", seg=20), C(0.1, 0.06, (0, 0.6, 0), "trim", seg=20), C(0.035, 0.5, (0, 0.32, 0), "steel", seg=14), C(0.015, 0.12, (0, 0.04, 0), "chrome", seg=10)]
+    i = join(iron, "iron")
+    i.rotation_euler = (math.radians(-35), 0, 0)
+    i.location = G(1.35, 0.18, -0.42)
+    activate(i); bpy.ops.object.transform_apply(location=True, rotation=True)
+    p.append(i)
+    _bench_save("solder", p)
+
+
+def t_organizer():
+    reset()
+    p = [B((3.0, 2.2, 1.1), (0, 1.1, -0.02), "metal_dark", bevel=0.03)]
+    cols = ["clear", "clear", "clear", "metal_blue", "clear", "metal_red"]
+    for r in range(5):
+        for c in range(6):
+            x, y = -1.22 + c * 0.488, 0.28 + r * 0.42
+            p.append(B((0.455, 0.385, 0.06), (x, y, 0.54), cols[(r * 5 + c * 3) % 6], bevel=0.012))
+            p.append(B((0.16, 0.035, 0.07), (x, y - 0.1, 0.59), "white", bevel=0.01))
+            p.append(B((0.24, 0.075, 0.005), (x, y + 0.08, 0.573), "white", bevel=0.0))
+    _bench_save("organizer", p)
+
+
+def t_tools():
+    """Tappetino con cacciaviti, pinze, taglierino, calibro."""
+    reset()
+    p = []
+    for k, m in enumerate(("metal_red", "yellow", "metal_blue", "green")):
+        x = -1.1 + k * 0.28
+        p.append(lathe("grip", [(0.0, 0.0, m), (0.06, 0.01, m), (0.075, 0.12, m), (0.055, 0.3, m), (0.075, 0.5, m), (0.06, 0.64, m), (0.03, 0.68, m), (0.0, 0.68, m)], 12, None, axis="y"))
+        p[-1].rotation_euler = (math.radians(90), 0, 0)
+        p[-1].location = G(x, 0.075, 0.75)
+        activate(p[-1]); bpy.ops.object.transform_apply(location=True, rotation=True)
+        p.append(C(0.018, 0.85, (x, 0.075, -0.35), "chrome", axis="z", seg=10))
+    for sx in (-1, 1):   # pinze
+        p.append(B((0.085, 0.09, 0.95), (0.35 + sx * 0.14, 0.07, 0.45), "metal_red", rot=(0, sx * 10, 0), bevel=0.035))
+        p.append(B((0.07, 0.07, 0.5), (0.35 + sx * 0.04, 0.07, -0.28), "steel", rot=(0, sx * -5, 0), bevel=0.015))
+    p.append(C(0.1, 0.11, (0.35, 0.07, -0.04), "steel", seg=20))
+    # calibro
+    p.append(B((0.16, 0.035, 2.0), (0.95, 0.03, 0), "steel", bevel=0.006))
+    p.append(B((0.3, 0.06, 0.5), (0.99, 0.05, -0.25), "metal_dark", bevel=0.015))
+    p.append(B((0.2, 0.01, 0.26), (0.99, 0.085, -0.25), "lcd", bevel=0.0))
+    for z in (-0.98, -0.5):
+        p.append(B((0.5, 0.03, 0.1), (1.1, 0.03, z), "steel", bevel=0.01))
+    # taglierino
+    p.append(C(0.045, 0.85, (1.5, 0.05, 0.3), "steel", axis="z", seg=8))
+    p.append(B((0.05, 0.008, 0.3), (1.5, 0.05, -0.26), "chrome", bevel=0.0))
+    _bench_save("tools", p)
+
+
+def t_lamp():
+    reset()
+    p = [C(0.5, 0.09, (0, 0.045, 0), "metal_dark", seg=40), C(0.07, 0.12, (0, 0.14, 0), "steel", seg=16)]
+    p.append(B((0.07, 2.2, 0.07), (0, 1.2, -0.28), "metal_gray", rot=(-14, 0, 0), bevel=0.02))
+    p.append(C(0.09, 0.16, (0, 2.28, -0.55), "metal_dark", axis="x", seg=20))
+    p.append(B((0.07, 0.07, 1.7), (0, 2.5, 0.28), "metal_gray", rot=(-15, 0, 0), bevel=0.02))
+    p.append(B((1.5, 0.09, 0.3), (0, 2.68, 1.15), "metal_dark", bevel=0.035))
+    p.append(B((1.38, 0.02, 0.2), (0, 2.63, 1.15), "lamp", bevel=0.005))
+    _bench_save("lamp", p)
+
+
+def t_wall():
+    """Parete dietro il banco: pannello forato con attrezzi, mensola con scatole, piano di legno."""
+    reset()
+    import random
+    rnd = random.Random(8)
+    p = [B((11.6, 3.5, 0.08), (0, 2.1, 0), "metal_gray", bevel=0.01)]
+    for x in (-5.8, 5.8):
+        p.append(B((0.14, 3.6, 0.16), (x, 2.1, 0), "metal_dark", bevel=0.02))
+    for y in (0.35, 3.9):
+        p.append(B((11.7, 0.12, 0.16), (0, y, 0), "metal_dark", bevel=0.02))
+    for r in range(12):
+        for c in range(44):
+            p.append(B((0.05, 0.09, 0.004), (-5.6 + c * 0.26, 0.65 + r * 0.27, 0.041), "trim", bevel=0.0))
+    for k in range(8):      # chiavi
+        L = 0.75 + k * 0.1
+        x = -5.1 + k * 0.32
+        p.append(B((0.075, L, 0.03), (x, 2.75 - L / 2, 0.1), "steel", bevel=0.01))
+        p.append(C(0.095, 0.035, (x, 2.75, 0.1), "steel", axis="z", seg=12))
+        p.append(C(0.095, 0.035, (x, 2.75 - L, 0.1), "steel", axis="z", seg=12))
+        p.append(C(0.045, 0.04, (x, 2.75, 0.1), "trim", axis="z", seg=6))
+    for k in range(6):      # cacciaviti
+        x = -2.2 + k * 0.28
+        p.append(C(0.07, 0.5, (x, 2.5, 0.13), ["metal_red", "yellow", "metal_blue"][k % 3], seg=10))
+        p.append(C(0.02, 0.7, (x, 1.9, 0.13), "chrome", seg=8))
+    p.append(B((0.1, 1.3, 0.07), (0.1, 1.95, 0.12), "wood", bevel=0.03)); p.append(B((0.6, 0.2, 0.18), (0.1, 2.6, 0.12), "steel", bevel=0.03))
+    for k, r in enumerate((0.32, 0.26)):
+        p.append(tire_m((1.1 + k * 0.75, 2.4, 0.18), r, 0.2, rot_axis="z", rim=("yellow", "steel")[k]))
+    p.append(B((4.2, 0.07, 0.75), (3.5, 2.0, 0.4), "wood", bevel=0.015))
+    x = 1.6
+    while x < 5.2:
+        w, h = rnd.uniform(0.45, 0.8), rnd.uniform(0.4, 0.95)
+        p.append(B((w, h, 0.55), (x + w / 2, 2.04 + h / 2, 0.38), rnd.choice(["cardboard", "cardboard", "metal_blue", "white", "metal_red"]), bevel=0.015))
+        p.append(B((w * 0.6, h * 0.3, 0.005), (x + w / 2, 2.04 + h * 0.5, 0.657), "white", bevel=0.0))
+        x += w + 0.06
+    _bench_save("wall", p)
+
+
+MATS["lcd"] = ((0.35, 0.42, 0.33, 1), 0.0, 0.25, 0.0)
+MATS["clear"] = ((0.55, 0.66, 0.72, 1), 0.0, 0.12, 0.0)
+BENCH = [t_multimeter, t_solder, t_organizer, t_tools, t_lamp, t_wall]
+
+
 # ---------------------------------------------------------------- avvio
 
 def want(i):
-    return (ONLY == "" or ONLY in i) and not ONLY.startswith("garage")
+    return (ONLY == "" or ONLY in i) and not ONLY.startswith(("garage", "banco"))
 
 
 for s in SPECS["bodies"]:
@@ -1170,8 +1367,12 @@ for s in SPECS["rollers"]:
 for s in SPECS["chassis"]:
     if want(s["id"]):
         chassis(s)
-if ONLY.startswith("garage"):
+if ONLY == "" or ONLY.startswith("garage"):
     for fn in GARAGE:
-        if ONLY == "garage" or ONLY[7:] in fn.__name__:
+        if ONLY in ("", "garage") or ONLY[7:] in fn.__name__:
+            fn()
+if ONLY == "" or ONLY.startswith("banco"):
+    for fn in BENCH:
+        if ONLY in ("", "banco") or ONLY[6:] in fn.__name__:
             fn()
 print("FATTO")

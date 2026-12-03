@@ -36,6 +36,7 @@ var skipped_steps: Array = []
 var credits := 0
 var slots: Array = []        # 3 macchine: {"build", "color", "finish", "livery"}
 var body_finish := "lucido"
+var body_gfx := true         # grafica di serie stampata sulla scocca
 var livery: Array = []       # adesivi della macchina in uso (vedi look.gd)
 var story_done := 0          # capitoli della Storia completati
 var mode := "free"           # "free" amichevole, "story", "cup" torneo
@@ -56,6 +57,7 @@ var _light_theme: Theme
 func _ready() -> void:
 	_setup_input()
 	load_game()
+	_build_cover()
 	# Foto di prova: -- --shot=C:/percorso/foto.png [--shot-delay=3]
 	var shot := ""
 	var delay := 2.0
@@ -66,6 +68,49 @@ func _ready() -> void:
 			delay = float(a.substr(13))
 	if shot != "":
 		_take_shot.call_deferred(shot, delay)
+
+
+# ---------------------------------------------------------------- cambio di schermata
+
+var _cover: ColorRect
+var _going := false
+
+
+## Velo scuro sopra tutto: copre il caricamento e i primi fotogrammi delle viste 3D, che
+## nascono nere (una SubViewport si disegna solo dal fotogramma dopo).
+func _build_cover() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 100
+	add_child(layer)
+	_cover = ColorRect.new()
+	_cover.color = Color("0b0e13")
+	_cover.set_anchors_preset(Control.PRESET_FULL_RECT)
+	layer.add_child(_cover)
+	_uncover()
+
+
+func _uncover() -> void:
+	for i in 4:
+		await get_tree().process_frame
+	var tw := create_tween()
+	tw.tween_property(_cover, "modulate:a", 0.0, 0.22)
+	await tw.finished
+	_cover.visible = false
+	_going = false
+
+
+## Passa a un'altra schermata con una breve dissolvenza. Da usare al posto di change_scene_to_file.
+func go(path: String) -> void:
+	if _going:
+		return
+	_going = true
+	_cover.visible = true
+	_cover.modulate.a = 0.0
+	var tw := create_tween()
+	tw.tween_property(_cover, "modulate:a", 1.0, 0.14)
+	await tw.finished
+	get_tree().change_scene_to_file(path)
+	_uncover()
 
 
 func _take_shot(path: String, delay: float) -> void:
@@ -97,6 +142,7 @@ func load_game() -> void:
 				slots[i]["build"] = {"mounts": b["mounts"], "wires": b.get("wires", [])}
 			slots[i]["color"] = str(s.get("color", slots[i]["color"]))
 			slots[i]["finish"] = str(s.get("finish", "lucido"))
+			slots[i]["gfx"] = bool(s.get("gfx", true))
 			var lv = s.get("livery", [])
 			slots[i]["livery"] = lv if typeof(lv) == TYPE_ARRAY else []
 		active_slot = clampi(int(data.get("active_slot", 0)), 0, SLOT_COUNT - 1)
@@ -124,7 +170,7 @@ func _init_slots() -> void:
 	slots.clear()
 	var defaults := ["ff8a1f", "1e88e5", "2ecc71"]
 	for i in SLOT_COUNT:
-		slots.append({"build": BL.new_build(), "color": defaults[i], "finish": "lucido", "livery": []})
+		slots.append({"build": BL.new_build(), "color": defaults[i], "finish": "lucido", "livery": [], "gfx": true})
 	active_slot = 0
 	_load_active()
 
@@ -135,6 +181,7 @@ func _load_active() -> void:
 	body_color = Color.html(s["color"])
 	body_finish = str(s.get("finish", "lucido"))
 	livery = s.get("livery", [])
+	body_gfx = bool(s.get("gfx", true))
 
 
 func _sync_active() -> void:
@@ -144,6 +191,7 @@ func _sync_active() -> void:
 	slots[active_slot]["color"] = body_color.to_html(false)
 	slots[active_slot]["finish"] = body_finish
 	slots[active_slot]["livery"] = livery
+	slots[active_slot]["gfx"] = body_gfx
 
 
 func save_game() -> void:
@@ -185,12 +233,12 @@ func slot_build(i: int) -> Dictionary:
 
 ## Aspetto della macchina in uso (finitura e adesivi) per PM.build_car.
 func car_look() -> Dictionary:
-	return {"finish": body_finish, "livery": livery}
+	return {"finish": body_finish, "livery": livery, "gfx": body_gfx}
 
 
 func slot_look(i: int) -> Dictionary:
 	_sync_active()
-	return {"finish": str(slots[i].get("finish", "lucido")), "livery": slots[i].get("livery", [])}
+	return {"finish": str(slots[i].get("finish", "lucido")), "livery": slots[i].get("livery", []), "gfx": bool(slots[i].get("gfx", true))}
 
 
 func slot_color(i: int) -> Color:

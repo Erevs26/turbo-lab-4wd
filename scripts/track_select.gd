@@ -34,7 +34,7 @@ func _ready() -> void:
 	back.text = "◄ Menu"
 	back.theme_type_variation = "CatButton"
 	back.custom_minimum_size = Vector2(110, 48)
-	back.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
+	back.pressed.connect(func(): Game.go("res://scenes/main_menu.tscn"))
 	top.add_child(back)
 	var title := Label.new()
 	title.text = "SCEGLI LA PISTA"
@@ -48,7 +48,7 @@ func _ready() -> void:
 	garage.text = "Cambia macchina"
 	garage.theme_type_variation = "CatButton"
 	garage.custom_minimum_size = Vector2(0, 48)
-	garage.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/garage.tscn"))
+	garage.pressed.connect(func(): Game.go("res://scenes/garage.tscn"))
 	top.add_child(garage)
 	go_btn = Button.new()
 	go_btn.text = "VIA!"
@@ -126,12 +126,12 @@ func _refresh() -> void:
 
 func _start() -> void:
 	if not Game.car_ready():
-		get_tree().change_scene_to_file("res://scenes/garage.tscn")
+		Game.go("res://scenes/garage.tscn")
 		return
 	Game.mode = "free"
 	Game.mode_data = {}
 	Game.race_track = Tracks.pick(Game.track_choice)
-	get_tree().change_scene_to_file("res://scenes/race.tscn")
+	Game.go("res://scenes/race.tscn")
 
 
 ## Disegno dall'alto della pista con i colori della sua ambientazione.

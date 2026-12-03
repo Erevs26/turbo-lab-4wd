@@ -371,7 +371,7 @@ func _build_hud() -> void:
 	quit.theme = th
 	quit.text = "Esci"
 	quit.name = "QuitButton"
-	quit.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
+	quit.pressed.connect(func(): Game.go("res://scenes/main_menu.tscn"))
 	hud.add_child(quit)
 
 
@@ -487,7 +487,7 @@ func _show_results(rank: Array, reward: int) -> void:
 		b.text = pair[0]
 		b.custom_minimum_size = Vector2(190, 56)
 		var path: String = pair[1]
-		b.pressed.connect(func(): get_tree().change_scene_to_file(path))
+		b.pressed.connect(func(): Game.go(path))
 		h.add_child(b)
 	await get_tree().process_frame
 	var vs := get_viewport().get_visible_rect().size

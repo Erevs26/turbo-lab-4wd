@@ -13,6 +13,7 @@ const Buddy = preload("res://scripts/mech_buddy.gd")
 const Sfx = preload("res://scripts/sfx.gd")
 const PartInfo = preload("res://scripts/part_info.gd")
 const Tracks = preload("res://scripts/tracks.gd")
+const Look = preload("res://scripts/look.gd")
 
 const INK := Color("1f2d3d")
 const MUTED := Color("6b7a8c")
@@ -75,6 +76,7 @@ var info_buttons: HBoxContainer
 var viewport: SubViewport
 var camera: Camera3D
 var car_root: Node3D
+var bench_wall: Node
 var body_btn: Button
 var preview_box: SubViewportContainer
 var preview_root: Node3D
@@ -86,8 +88,8 @@ var sfx: Sfx
 
 # camera
 var yaw := 0.8
-var pitch := 0.55
-var dist := 3.4
+var pitch := 0.4
+var dist := 3.7
 var _press := Vector2.ZERO
 var _dragging := false
 
@@ -148,7 +150,7 @@ func _build_ui() -> void:
 	back.custom_minimum_size = Vector2(0, 52)
 	back.pressed.connect(func():
 		Game.save_game()
-		get_tree().change_scene_to_file("res://scenes/garage.tscn"))
+		Game.go("res://scenes/garage.tscn"))
 	top.add_child(back)
 	var sp0 := Control.new()
 	sp0.custom_minimum_size.x = 6
@@ -707,7 +709,7 @@ func _go_race() -> void:
 	var r := BL.ready_info(build)
 	if r["ready"]:
 		Game.save_game()
-		get_tree().change_scene_to_file("res://scenes/track_select.tscn")
+		Game.go("res://scenes/track_select.tscn")
 		return
 	var s := "La macchina non è ancora pronta. "
 	if not r["missing"].is_empty():
@@ -920,13 +922,7 @@ func _set_preview(id: String) -> void:
 	var p := BL.part(id)
 	var n := Node3D.new()
 	preview_root.add_child(n)
-	match p["cat"]:
-		"telaio":
-			PM.chassis_model(n, p, 0.0)
-		"carrozzeria":
-			PM.body_model(n, p, 1.5, Game.body_color)
-		_:
-			PM.part_model(n, p, 1.0, Game.body_color)
+	PM.preview_part(n, p, Game.body_color, Game.body_finish)
 	# centra il pezzo e allontana la camera quanto basta per vederlo tutto
 	var box := _node_aabb(n, Transform3D.IDENTITY)
 	n.position = -box.get_center()
@@ -1109,21 +1105,35 @@ func _build_world() -> void:
 	var env_node := WorldEnvironment.new()
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("d9d3ca")
+	env.background_color = Color("33373e")
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.85, 0.82, 0.78)
-	env.ambient_light_energy = 0.75
+	env.ambient_light_color = Color(0.8, 0.86, 0.95)
+	env.ambient_light_energy = 0.5
+	Look.polish_env(env, 0.25)
+	Look.studio(env, 1.0)
 	env_node.environment = env
 	world.add_child(env_node)
 	var light := DirectionalLight3D.new()
 	light.rotation_degrees = Vector3(-55, 35, 0)
-	light.light_energy = 1.0
+	light.light_energy = 0.9
+	light.light_color = Color("ffeedd")
 	light.shadow_enabled = true
+	light.shadow_blur = 2.0
+	light.directional_shadow_max_distance = 14.0
 	world.add_child(light)
 	var fill := DirectionalLight3D.new()
 	fill.rotation_degrees = Vector3(-30, -140, 0)
 	fill.light_energy = 0.35
 	world.add_child(fill)
+	# luce calda della lampada da banco
+	var lamp := SpotLight3D.new()
+	lamp.position = Vector3(1.4, 2.6, -1.9)
+	lamp.light_color = Color("ffe2b8")
+	lamp.light_energy = 5.0
+	lamp.spot_range = 6.0
+	lamp.spot_angle = 55.0
+	world.add_child(lamp)
+	lamp.look_at(Vector3(0.4, 0, -0.2), Vector3.UP)
 	camera = Camera3D.new()
 	camera.fov = 36
 	world.add_child(camera)
@@ -1155,6 +1165,11 @@ func _update_camera() -> void:
 	var target := Vector3(0, 0.12, 0)
 	var dir := Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch))
 	camera.position = target + dir * dist
+	# la parete del banco non deve coprire la vista da dietro
+	if bench_wall == null and car_root:
+		bench_wall = car_root.get_parent().find_child("wall", true, false)
+	if bench_wall:
+		(bench_wall as Node3D).visible = camera.position.z > -3.6
 	camera.look_at(target)
 
 
@@ -1203,7 +1218,7 @@ func _start_bench() -> void:
 	selected_mount = ""
 	bench_btn.text = "■ FERMA LA PROVA"
 	# la macchina sale sui rulli, con la carrozzeria piena
-	PM.build_car(car_root, build, Game.body_color, true, 1.0)
+	PM.build_car(car_root, build, Game.body_color, true, 1.0, Game.car_look())
 	car_root.position.y = 0.06
 	_make_rollers()
 	sfx.start_motor()
@@ -1449,6 +1464,11 @@ func _mount_screen(mount_id: String) -> Vector2:
 	var wp := BL.world_pos(build, mount_id)
 	if mount_id == "body":
 		wp.y += 0.25
+	elif mount_id == "wing":
+		# il segno sta dove l'alettone si vede davvero, sopra la coda
+		var by := BL.deck_y(build) + PM.body_lift(build)
+		var sy := PM.surface_y(str(build["mounts"].get("body", "")), 0.0, 0.62, true)
+		wp.y = by + (sy if sy > 0.0 else 0.2) + 0.06
 	if camera.is_position_behind(wp):
 		return Vector2(-999, -999)
 	return camera.unproject_position(wp)
