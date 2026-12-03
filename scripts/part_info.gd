@@ -43,6 +43,9 @@ static func ratings(p: Dictionary) -> Array:
 			return [["Riflessi", _rank(p, func(q): return float(q["react"]))]]
 		"smorzatore":
 			return [["Stabilità", _rank(p, func(q): return float(q["stab"]))]]
+		"freno":
+			return [["Frenata", _rank(p, func(q): return float(q["power"]))],
+				["Leggerezza", _rank(p, func(q): return -float(q["weight"]))]]
 		"carrozzeria":
 			return [["Velocità", _rank(p, func(q): return -float(q["cd"]))],
 				["Curve", _rank(p, func(q): return float(q["df"]))],

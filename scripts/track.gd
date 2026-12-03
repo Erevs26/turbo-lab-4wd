@@ -25,6 +25,8 @@ const ARROWS := 23
 const BUMPS := 24
 const BANKED := 25
 const SPLIT := 26
+const HIGH := 27     # pista in alto sopra la strada [HIGH, inizio, lunghezza]: ci si arriva solo saltando
+const KICK := 28     # rampa di lancio sul rettilineo [KICK, inizio, lunghezza]
 
 enum Surf { ROAD, ICE, SAND, ARROWS }
 
@@ -49,6 +51,8 @@ const BUMP_H := 9.0         # altezza dei dossi
 const BUMP_EVERY := 15      # campioni tra un dosso e l'altro
 const BANK_PARA := 30.0     # inclinazione della parabolica (gradi)
 const SPLIT_RAMP := 0.3     # parte del bivio in cui la corsia si stacca (e poi rientra)
+const KICK_H := 14.0        # altezza della rampa di lancio
+const DECK_H := 56.0        # altezza della pista in alto sopra la strada
 
 # Tracciato di riserva (se build() non riceve una definizione)
 const SEGMENTS := [
@@ -74,6 +78,12 @@ var bumpy := PackedByteArray()    # 1 = dossi
 var split_ex: Array = []          # per corsia: PackedFloat32Array, quanto la corsia si stacca di lato (bivio)
 var splits: Array = []            # {lane, start, end, dist, best ("split" o "main")}
 var switches: Array = []          # {start, end, dir}
+var kicks: Array = []             # rampe di lancio: {start, lip}
+var decks: Array = []             # piste in alto: {start, end}
+var lip := PackedByteArray()      # 1 = bordo di una rampa di lancio, 2 = bordo del salto sul canyon
+var deck := PackedByteArray()     # 1 = sopra la strada c'è la pista in alto
+var gaps: Array = []              # varchi nel muro tra due corsie: {start, end, pair} (pair 0 = tra 0 e 1)
+var gap_pair := PackedInt32Array()   # per campione: -1 niente varco, altrimenti la coppia di corsie
 var n := 0
 var length := 0.0
 
@@ -243,6 +253,12 @@ func _finish(zone_iv: Array, tun_iv: Array) -> void:
 		split_ex.append(ex)
 	banked.fill(0)
 	bumpy.fill(0)
+	lip.resize(n)
+	lip.fill(0)
+	deck.resize(n)
+	deck.fill(0)
+	kicks.clear()
+	decks.clear()
 	splits.clear()
 	switches.clear()
 	var step := length / n
@@ -283,6 +299,13 @@ func _finish(zone_iv: Array, tun_iv: Array) -> void:
 						crest[k] = 3
 				BANKED:
 					banked[k] = 1
+				HIGH:
+					deck[k] = 1
+		if int(iv[0]) == KICK:
+			lip[posmod(k1, n)] = 1
+			kicks.append({"start": posmod(k0, n), "lip": posmod(k1, n)})
+		if int(iv[0]) == HIGH:
+			decks.append({"start": posmod(k0, n), "end": posmod(k1, n)})
 		if int(iv[0]) == SPLIT:
 			var sl: int = int(extra[0]) if extra.size() > 0 else 2
 			var dist: float = float(extra[1]) if extra.size() > 1 else 220.0
@@ -518,6 +541,15 @@ func _profile() -> void:
 			var b: int = (run[1] + 1 + j) % n
 			hgt[a] = raw[a]
 			hgt[b] = raw[b]
+	# rampe di lancio: salgono dritte fino al bordo, poi la strada torna giù di colpo
+	for kc in kicks:
+		var len := posmod(int(kc["lip"]) - int(kc["start"]), n)
+		for j in len + 1:
+			var kk := posmod(int(kc["start"]) + j, n)
+			hgt[kk] = raw[kk] + KICK_H * float(j) / maxf(len, 1)
+	# bordo del salto sul canyon: da qui si vola
+	for run in jump_runs:
+		lip[posmod(run[0] - 1, n)] = 2
 	# dossi: piccole gobbe una dietro l'altra (dopo lo smussamento, se no sparirebbero)
 	var run_k := 0
 	for k in n:
@@ -733,6 +765,72 @@ func _split_any(i: int) -> bool:
 
 
 ## Lo smistatore che comincia nel campione i (o vuoto).
+## Varchi: in pochi punti a caso manca un pezzo di muro tra due corsie e ci si può passare.
+## Solo su rettilinei piani con le pareti, lontano da ponti, bivi, smistatori e cambi corsia.
+const GAP_LEN := 44        # campioni (il cambio di corsia ne usa 26)
+const GAP_WARN := 30       # segni sulla strada prima del varco
+
+func make_gaps(rng: RandomNumberGenerator, count: int) -> void:
+	gaps.clear()
+	gap_pair = PackedInt32Array()
+	gap_pair.resize(n)
+	gap_pair.fill(-1)
+	var ok := PackedByteArray()
+	ok.resize(n)
+	for k in n:
+		var good := zones[k] == Zone.NONE and cross[k] == 0 and tunnel[k] == 0 and crest[k] == 0 			and absf(curv_sign[k]) == 0.0 and absf(slope[k]) < 0.03 and hgt[k] < 2.0 and not _split_any(k) 			and bumpy[k] == 0 and banked[k] == 0
+		ok[k] = 1 if good and deck[k] == 0 else 0
+	for kc in kicks:
+		for m in range(-10, posmod(int(kc["lip"]) - int(kc["start"]), n) + 90):
+			ok[posmod(int(kc["start"]) + m, n)] = 0
+	var cands: Array = []
+	var span := GAP_LEN + GAP_WARN + 40
+	for k in range(0, n, 6):
+		var all := true
+		for m in range(-GAP_WARN - 70, GAP_LEN + 50):
+			if ok[posmod(k + m, n)] == 0:
+				all = false
+				break
+		if all and k > 60:
+			cands.append(k)
+	var taken: Array = []
+	var tries := 0
+	while gaps.size() < count and not cands.is_empty() and tries < 200:
+		tries += 1
+		var k: int = cands[rng.randi() % cands.size()]
+		var far := true
+		for t in taken:
+			if absi(posmod(k - t + n / 2, n) - n / 2) < span * 2:
+				far = false
+		if not far:
+			continue
+		taken.append(k)
+		var pair := rng.randi() % 2
+		gaps.append({"start": k, "end": k + GAP_LEN, "pair": pair})
+		for m in GAP_LEN + 1:
+			gap_pair[posmod(k + m, n)] = pair
+
+
+## Varco vicino per chi è nella corsia L e vuole spostarsi verso dir: {} se non ce n'è.
+## "into" = quanti campioni dopo l'inizio del varco (negativo se il varco deve ancora arrivare).
+func gap_near(i: int, L: int, dir: int) -> Dictionary:
+	var pair := L if dir > 0 else L - 1
+	if pair < 0 or pair > 1:
+		return {}
+	for g in gaps:
+		if g["pair"] != pair:
+			continue
+		var into := posmod(i - int(g["start"]) + n / 2, n) - n / 2
+		if into >= -GAP_WARN and into <= GAP_LEN:
+			return {"start": g["start"], "end": g["end"], "pair": pair, "into": into}
+	return {}
+
+
+## Vero se il muro tra la corsia L e L+1 è aperto nel campione k per un varco.
+func gap_open(k: int, L: int) -> bool:
+	return not gap_pair.is_empty() and gap_pair[posmod(k, n)] == L
+
+
 func switch_at(i: int) -> Dictionary:
 	var ii := posmod(i, n)
 	for sw in switches:

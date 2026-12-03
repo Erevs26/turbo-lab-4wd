@@ -629,6 +629,17 @@ static func compute(build: Dictionary, circuit = null) -> Dictionary:
 	if circuit["overvolt"]:
 		rob -= 20.0
 
+	# Frenata: il motore frena poco da solo; i pattini del freno e una scheda con freno aiutano.
+	# Le gomme che tengono fermano prima, il peso allunga la frenata.
+	var brk := 0.25
+	var FR := mounted(build, "brake")
+	if not FR.is_empty():
+		brk += float(FR["power"])
+	var E := mounted(build, "esc")
+	if E.get("brake", false):
+		brk += 0.15
+	brk *= (0.6 + 0.4 * mu) * clampf(150.0 / maxf(mass, 60.0), 0.7, 1.3)
+
 	var stats := {
 		"top": clampf((v_top - 1.5) / 5.0 * 100.0, 0, 100),
 		"accel": clampf((accel - 0.5) / 4.0 * 100.0, 0, 100),
@@ -637,6 +648,7 @@ static func compute(build: Dictionary, circuit = null) -> Dictionary:
 		"autonomy": clampf((run_time / 30.0 - 25.0) / 90.0 * 100.0, 0, 100),
 		"react": clampf(react, 0, 100),
 		"rob": clampf(rob, 0, 100),
+		"brake": clampf(brk * 80.0, 0, 100),
 	}
 	for m in circuit["sensors"]:
 		var sb: Dictionary = mounted(build, m).get("bonus", {})

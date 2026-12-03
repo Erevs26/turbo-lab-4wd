@@ -20,6 +20,9 @@ func _init() -> void:
 	_test_throttle()
 	_test_switch()
 	_test_split_and_surfaces()
+	_test_brake_weight()
+	_test_gap()
+	_test_jumps()
 	print("Risultato gara: %d falliti" % fails)
 	track.free()
 	quit()
@@ -31,10 +34,10 @@ func _check(ok: bool, what: String) -> void:
 		fails += 1
 
 
-func _car(stab := 50.0, top := 50.0) -> RaceCar:
+func _car(stab := 50.0, top := 50.0, brake := 55.0, weight := 150.0) -> RaceCar:
 	var c := RaceCar.new()
-	var st := {"top": top, "accel": 50.0, "grip": 50.0, "stab": stab, "autonomy": 50.0, "react": 50.0, "rob": 50.0}
-	c.setup(track, {}, {"stats": st, "style": "freccia", "draw": 1.0})
+	var st := {"top": top, "accel": 50.0, "grip": 50.0, "stab": stab, "autonomy": 50.0, "react": 50.0, "rob": 50.0, "brake": brake}
+	c.setup(track, {}, {"stats": st, "style": "freccia", "draw": 1.0, "weight": weight})
 	c.use_brain = false
 	return c
 
@@ -247,3 +250,145 @@ func _test_split_and_surfaces() -> void:
 	_check(ki >= 0 and c2.curve_k(ki) < 0.7, "ghiaccio: in curva si tiene molto meno")
 	c2.free()
 	t3.free()
+
+
+func _test_brake_weight() -> void:
+	var k := _find(300, func(j): return track.zone_at(j) == Track.Zone.NONE and track.radius_at(1.0, j) > 50000.0 and absf(track.slope_at(j)) < 0.01)
+	var stop := []
+	for b in [15.0, 90.0]:
+		var c := _car(50.0, 50.0, b)
+		c.idx = k
+		c._last_i = k
+		c.v = 400.0
+		var t := 0.0
+		while t < 0.55:   # i comandi arrivano con un po' di ritardo
+			c.push_input(t, false, true)
+			c.sim(1.0 / 60.0, t, [c])
+			t += 1.0 / 60.0
+		stop.append(c.v)
+		c.free()
+	_check(stop[1] < stop[0] - 40.0, "freno forte: rallenta molto di più (%.0f contro %.0f)" % [stop[1], stop[0]])
+	var light := _car(50.0, 50.0, 55.0, 120.0)
+	var heavy := _car(50.0, 50.0, 55.0, 200.0)
+	_check(heavy.loop_need() > light.loop_need() and heavy.bridge_lo() > light.bridge_lo(), "macchina pesante: serve più velocità su ponti e giri della morte")
+	light.free()
+	heavy.free()
+
+
+func _test_gap() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	track.make_gaps(rng, 2)
+	_check(not track.gaps.is_empty(), "varchi: almeno uno sulla pista (%d)" % track.gaps.size())
+	if track.gaps.is_empty():
+		return
+	var g: Dictionary = track.gaps[0]
+	var L: int = g["pair"]
+	# al momento giusto: passa nell'altra corsia
+	var c := _car()
+	c.lane = float(L)
+	c.lane_target = L
+	c.idx = float(g["start"]) + 2.0
+	c._last_i = floori(c.idx)
+	c.v = 300.0
+	c.request_lane(1)
+	_run(c, 0.8)
+	_check(c.state == RaceCar.State.RUN and c.lane_int() == L + 1, "varco preso bene: cambia corsia (ora %d)" % c.lane_int())
+	c.free()
+	# troppo presto: sbatte, torna un po' indietro ed è trasparente
+	var c2 := _car()
+	c2.lane = float(L)
+	c2.lane_target = L
+	c2.idx = float(g["start"]) - 10.0
+	c2._last_i = floori(c2.idx)
+	c2.v = 300.0
+	var before := c2.idx
+	c2.request_lane(1)
+	c2.sim(1.0 / 60.0, 0.0, [c2])
+	_check(c2.state == RaceCar.State.OUT and c2.events.has("out_gap"), "varco troppo presto: si schianta")
+	var t := 0.0
+	while t < 1.0 and c2.state != RaceCar.State.RUN:
+		c2.sim(1.0 / 60.0, t, [c2])
+		t += 1.0 / 60.0
+	var back := before - c2.idx
+	_check(c2.state == RaceCar.State.RUN and back > 5.0 and back < 40.0 and c2.lane_int() == L, "dopo lo schianto torna poco indietro nella sua corsia (%.0f campioni)" % back)
+	_check(c2.ghost_t > 0.3, "e per mezzo secondo è trasparente (%.2f)" % c2.ghost_t)
+	c2.free()
+	track.gaps.clear()
+	track.gap_pair.fill(-1)
+
+
+func _test_jumps() -> void:
+	if track.kicks.is_empty() or track.decks.is_empty():
+		_check(false, "il Prato ha una rampa e una pista in alto")
+		return
+	var kc: Dictionary = track.kicks[0]
+	var st: int = int(kc["start"]) - 40
+	# piano: niente volo
+	var c := _car()
+	c.weather = {}
+	c.idx = st
+	c._last_i = st
+	c.v = 250.0
+	var flew := false
+	var t := 0.0
+	while t < 0.6:
+		c.push_input(t, false, false)
+		c.sim(1.0 / 60.0, t, [c])
+		flew = flew or c.airborne
+		t += 1.0 / 60.0
+	_check(not flew, "rampa presa piano: non si vola")
+	c.free()
+	# veloce senza TURBO: vola ma non arriva in alto
+	var c2 := _car(60.0, 60.0)
+	c2.weather = {}
+	c2.idx = st
+	c2._last_i = st
+	c2.v = 560.0
+	var flew2 := false
+	t = 0.0
+	while t < 1.6 and c2.state == RaceCar.State.RUN:
+		c2.push_input(t, false, false)
+		c2.sim(1.0 / 60.0, t, [c2])
+		flew2 = flew2 or c2.airborne
+		t += 1.0 / 60.0
+	_check(flew2 and not c2.on_high and c2.state == RaceCar.State.RUN, "rampa veloce: vola e atterra sulla strada")
+	c2.free()
+	# veloce con il TURBO tenuto: arriva sulla pista in alto
+	var c3 := _car(60.0, 60.0)
+	c3.weather = {}
+	c3.idx = st
+	c3._last_i = st
+	c3.v = 560.0
+	var high := false
+	t = 0.0
+	while t < 1.6 and c3.state == RaceCar.State.RUN:
+		c3.push_input(t, true, false)
+		c3.sim(1.0 / 60.0, t, [c3])
+		high = high or c3.on_high
+		t += 1.0 / 60.0
+	_check(high, "rampa veloce con TURBO tenuto in volo: atterra sulla pista in alto (%s)" % c3.last_msg)
+	c3.free()
+	# vento forte senza correggere: fuori; correggendo: resta in pista
+	for steer in [false, true]:
+		var c4 := _car(60.0, 60.0)
+		c4.weather = {"wind": 420.0, "gust": 0.0, "dir": 1, "steer": 1.0}
+		c4.lane = 2.0
+		c4.lane_target = 2
+		c4.idx = st
+		c4._last_i = st
+		c4.v = 560.0
+		t = 0.0
+		var swiped := 0
+		while t < 1.6 and c4.state == RaceCar.State.RUN:
+			if steer and c4.airborne and swiped < 3 and fmod(t, 0.12) < 0.02:
+				c4.request_lane(-1)
+				swiped += 1
+			c4.push_input(t, false, false)
+			c4.sim(1.0 / 60.0, t, [c4])
+			t += 1.0 / 60.0
+		if steer:
+			_check(c4.state == RaceCar.State.RUN, "vento forte: scorrendo il dito contro il vento resta in pista (corsia %d)" % c4.lane_int())
+		else:
+			_check(c4.state == RaceCar.State.OUT and c4.events.has("out_wind"), "vento forte senza correggere: vola fuori (%s)" % c4.last_msg)
+		c4.free()

@@ -19,6 +19,11 @@ const ARROWS := 23     # frecce turbo
 const BUMPS := 24      # dossi
 const BANKED := 25     # parabolica
 const SPLIT := 26      # bivio [SPLIT, inizio, lunghezza, corsia (0 o 2), distanza]
+const HIGH := 27       # pista in alto sopra la strada: ci si arriva solo saltando forte dalla rampa
+const KICK := 28       # rampa di lancio: se arrivi veloce la macchina vola
+
+const KICK_LEN := 70.0     # lunghezza della rampa di lancio
+const DECK_GAP := 250.0    # spazio tra il bordo della rampa e l'inizio della pista in alto
 
 const CH_LEN := 1000.0     # lunghezza delle zone di cambio corsia
 const SPLIT_LEN := 1400.0  # bivio: circa 3 secondi a tutta
@@ -30,6 +35,7 @@ const TRACKS := [
 		"id": "prato", "name": "Prato Verde", "theme": "prato",
 		"desc": "Un grande otto che passa sopra se stesso, la parabolica e il giro della morte.",
 		"cross": ["over"],
+		"weather": {"kind": "brezza", "name": "BREZZA", "wind": 70.0, "gust": 50.0, "dir": 1, "steer": 1.0},
 		"segments": [
 			["A", 1500.0, [[CHANGER, 950.0, CH_LEN], [SPLIT, 2000.0, SPLIT_LEN, 2, 120.0]]],
 			["R", 90.0, 300.0],
@@ -40,7 +46,7 @@ const TRACKS := [
 			["R", 90.0, 260.0],
 			["S", 1100.0, [[UP, 80.0, 300.0], [DOWN, 600.0, 300.0]]],
 			["R", 90.0, 300.0, [[BANKED, 0.0, 480.0]]],
-			["A", 2200.0],
+			["A", 2200.0, [[KICK, 250.0, KICK_LEN], [HIGH, 250.0 + KICK_LEN + DECK_GAP, 1000.0]]],
 			["L", 90.0, 300.0],
 			["S", 900.0, [[TUNNEL, 200.0, 700.0]]],
 			["L", 90.0, 260.0, [[TUNNEL, 0.0, 200.0]]],
@@ -56,6 +62,7 @@ const TRACKS := [
 		"id": "deserto", "name": "Canyon del Deserto", "theme": "deserto",
 		"desc": "Il salto lungo sul canyon, un incrocio a raso e la sabbia che frena: al bivio la strada lunga evita la sabbia.",
 		"cross": ["level"],
+		"weather": {"kind": "sabbia", "name": "TEMPESTA DI SABBIA", "wind": 150.0, "gust": 130.0, "dir": -1, "steer": 0.85},
 		"segments": [
 			["A", 1800.0, [[JUMP, 1000.0, 260.0]]],
 			["R", 120.0, 380.0],
@@ -63,7 +70,7 @@ const TRACKS := [
 			["R", 60.0, 380.0],
 			["S", 800.0, [[TUNNEL, 100.0, 600.0]]],
 			["R", 90.0, 340.0],
-			["A", 2200.0, [[SWITCH, 400.0, SW_LEN, -1]]],
+			["A", 2200.0, [[SWITCH, 400.0, SW_LEN, -1], [KICK, 1250.0, KICK_LEN], [HIGH, 1250.0 + KICK_LEN + DECK_GAP, 550.0]]],
 			["L", 90.0, 340.0],
 			["S", 1100.0, [[CHANGER, 50.0, CH_LEN]]],
 			["L", 120.0, 380.0],
@@ -77,10 +84,11 @@ const TRACKS := [
 		"id": "neve", "name": "Passo Innevato", "theme": "neve",
 		"desc": "Tornanti stretti, un tornante ghiacciato e una lunga galleria con le curve dentro.",
 		"cross": ["over"],
+		"weather": {"kind": "bufera", "name": "BUFERA", "wind": 190.0, "gust": 170.0, "dir": 1, "steer": 0.65},
 		"segments": [
 			["A", 2000.0, [[CHANGER, 800.0, CH_LEN]]],
 			["R", 90.0, 260.0],
-			["S", 1600.0],
+			["S", 1600.0, [[KICK, 600.0, KICK_LEN]]],
 			["R", 180.0, 160.0],
 			["S", 400.0],
 			["L", 180.0, 160.0, [[ICE, 0.0, 510.0]]],
@@ -102,8 +110,9 @@ const TRACKS := [
 		"id": "notte", "name": "Città di Notte", "theme": "notte",
 		"desc": "La sopraelevata tra i palazzi, il ricciolo che ti fa passare sopra te stesso e le frecce turbo al bivio.",
 		"cross": ["level", "over"],
+		"weather": {"kind": "calma", "name": "NIENTE VENTO", "wind": 0.0, "gust": 0.0, "dir": 1, "steer": 1.0},
 		"segments": [
-			["A", 2000.0],
+			["A", 2000.0, [[KICK, 300.0, KICK_LEN], [HIGH, 300.0 + KICK_LEN + DECK_GAP, 900.0]]],
 			["R", 90.0, 280.0],
 			["S", 2700.0, [[CHANGER, 100.0, CH_LEN], [SPLIT, 1150.0, SPLIT_LEN, 0, 220.0], [ARROWS, 1350.0, 1100.0, 0]]],
 			["R", 90.0, 200.0],
@@ -126,9 +135,10 @@ const TRACKS := [
 		# solo qui: il doppio giro della morte, i dossi sul lungomare
 		"id": "spiaggia", "name": "Spiaggia al Tramonto", "theme": "spiaggia",
 		"desc": "I dossi sul lungomare, il doppio giro della morte e un bivio che finisce nella sabbia.",
+		"weather": {"kind": "mare", "name": "VENTO DAL MARE", "wind": 170.0, "gust": 50.0, "dir": -1, "steer": 0.9},
 		"segments": [
 			["S", 700.0],
-			["A", 2400.0, [[BUMPS, 700.0, 700.0]]],
+			["A", 2400.0, [[BUMPS, 700.0, 700.0], [KICK, 1700.0, KICK_LEN]]],
 			["R", 90.0, 360.0],
 			["A", 1200.0, [[TUNNEL, 150.0, 750.0]]],
 			["R", 90.0, 360.0],
@@ -213,7 +223,8 @@ const NEEDS := {
 	"deserto": [["stab", 35, "il salto lungo sul canyon fa atterrare forte", "smorzatori o pezzi pesanti più in basso"],
 		["top", 35, "le curve sono larghe e la sabbia frena", "un motore con più giri o un rapporto più lungo"]],
 	"neve": [["grip", 55, "ci sono tornanti stretti e uno è ghiacciato", "gomme morbide, rullini grandi o un alettone"],
-		["stab", 30, "c'è il ponte sopra la pista", "smorzatori"]],
+		["stab", 30, "c'è il ponte sopra la pista", "smorzatori"],
+		["brake", 40, "i tornanti arrivano dopo rettilinei veloci", "un freno a piastra o doppio"]],
 	"notte": [["top", 35, "i rettilinei sono lunghissimi", "un motore veloce o una carrozzeria che buca l'aria"],
 		["stab", 35, "la sopraelevata e il ricciolo sono alti", "smorzatori o rullini doppi"]],
 	"spiaggia": [["top", 40, "c'è il doppio giro della morte", "un motore con più giri"],

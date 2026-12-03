@@ -1056,6 +1056,9 @@ func _refresh_ui() -> void:
 	var ready := Game.car_ready()
 	var ac := _active()
 	top_info.text = "Macchina %d · %s · Crediti %d" % [Game.active_slot + 1, "pronta per la gara" if ready else ("da completare" if not ac.is_empty() else "posto vuoto"), Game.credits]
+	var bw := Game.slot_build(Game.active_slot)
+	if not BL.chassis(bw).is_empty():
+		top_info.text += " · Peso %d g" % int(BL.compute(bw)["weight"])
 	top_info.add_theme_color_override("font_color", Color("6ee07a") if ready else Color("ffd23f"))
 	var overview := mode == "overview"
 	bottom_bar.visible = overview

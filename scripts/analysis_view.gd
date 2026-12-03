@@ -326,6 +326,10 @@ func _draw_stats() -> void:
 		draw_rect(Rect2(x + 100, y + 2, (w - 100) * float(s[k]) / 100.0, 14), Color("ff8a1f"))
 		_text(Vector2(x + w + 8, y + 15), str(roundi(s[k])), 16)
 		y += 30
+	var wt := float(info["weight"])
+	_text(Vector2(x, y + 14), "Peso", 16)
+	_text(Vector2(x + 100, y + 15), "%d g su %d" % [int(wt), int(Catalog.WEIGHT_LIMIT)], 16, Color("d43c3c") if wt > Catalog.WEIGHT_LIMIT else Color("1f2d3d"))
+	y += 30
 	y += 16
 	for lg in legend:
 		draw_line(Vector2(x, y), Vector2(x + 30, y), lg[1], 3.0)

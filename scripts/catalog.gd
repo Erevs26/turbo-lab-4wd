@@ -17,6 +17,7 @@ const CATEGORIES := [
 	{"id": "chip", "name": "Chip", "mount": "chip"},
 	{"id": "sensore", "name": "Sensori", "mount": "sensor"},
 	{"id": "smorzatore", "name": "Smorzatori", "mount": "damper"},
+	{"id": "freno", "name": "Freni", "mount": "brake"},
 	{"id": "carrozzeria", "name": "Carrozzerie", "mount": "body"},
 	{"id": "alettone", "name": "Alettoni", "mount": "wing"},
 ]
@@ -53,6 +54,7 @@ const CHASSIS := [
 			"damper_l": {"type": "damper", "pos": [-0.38, 0.04, -0.12], "label": "Smorzatore sinistro"},
 			"damper_r": {"type": "damper", "pos": [0.38, 0.04, -0.12], "label": "Smorzatore destro"},
 			"body": {"type": "body", "pos": [0, 0.0, 0], "label": "Carrozzeria"},
+			"brake": {"type": "brake", "pos": [0, -0.012, 0.66], "label": "Freno"},
 			"wing": {"type": "wing", "pos": [0, 0.22, 0.62], "needs": "body", "label": "Alettone"},
 		}},
 	{"id": "ch_t2", "cat": "telaio", "name": "Telaio T2 Centrale", "weight": 26,
@@ -81,6 +83,7 @@ const CHASSIS := [
 			"damper_l": {"type": "damper", "pos": [-0.38, 0.04, 0.2], "label": "Smorzatore sinistro"},
 			"damper_r": {"type": "damper", "pos": [0.38, 0.04, 0.2], "label": "Smorzatore destro"},
 			"body": {"type": "body", "pos": [0, 0.0, 0], "label": "Carrozzeria"},
+			"brake": {"type": "brake", "pos": [0, -0.012, 0.68], "label": "Freno"},
 			"wing": {"type": "wing", "pos": [0, 0.22, 0.64], "needs": "body", "label": "Alettone"},
 		}},
 	{"id": "ch_t3", "cat": "telaio", "name": "Telaio T3 Lungo Basso", "weight": 34,
@@ -110,6 +113,7 @@ const CHASSIS := [
 			"damper_l": {"type": "damper", "pos": [-0.39, 0.04, -0.14], "label": "Smorzatore sinistro"},
 			"damper_r": {"type": "damper", "pos": [0.39, 0.04, -0.14], "label": "Smorzatore destro"},
 			"body": {"type": "body", "pos": [0, 0.0, 0], "label": "Carrozzeria"},
+			"brake": {"type": "brake", "pos": [0, -0.012, 0.72], "label": "Freno"},
 			"wing": {"type": "wing", "pos": [0, 0.22, 0.68], "needs": "body", "label": "Alettone"},
 		}},
 ]
@@ -271,6 +275,15 @@ const PARTS := [
 		"exp": 6.0, "canopy": [0.0, 0.24, 0.12, 0.05], "fins": true,
 		"decals": [[-0.15, -0.05, -1.0, 1.0, "f5f5f5", false], [0.05, 0.15, -1.0, 1.0, "f5f5f5", false]]},
 
+	# Freni (facoltativi): pattini sotto la coda che strisciano sulla pista quando si frena.
+	# power = quanto frenano in più rispetto al solo motore.
+	{"id": "fr_sponge", "cat": "freno", "name": "Freno a Spugna", "weight": 2, "power": 0.35, "color": "e65100",
+		"desc": "Pattino di spugna: leggero, frena il giusto."},
+	{"id": "fr_plate", "cat": "freno", "name": "Freno a Piastra", "weight": 4, "power": 0.6, "color": "607d8b",
+		"desc": "Piastra di plastica con gomma: frena forte, pesa un po' di più."},
+	{"id": "fr_double", "cat": "freno", "name": "Freno Doppio in Carbonio", "weight": 7, "power": 0.9, "color": "212121",
+		"desc": "Due pattini su piastra in carbonio: si ferma in un attimo, ma è il più pesante."},
+
 	# Alettoni
 	{"id": "wi_small", "cat": "alettone", "name": "Alettone Piccolo", "weight": 3, "cd": 0.04, "df": 7, "span": 0.5, "chord": 0.14, "height": 0.1,
 		"desc": "Un po' di carico in curva, poca resistenza."},
@@ -286,15 +299,15 @@ const BOT_BUILDS := [
 		"chassis": "ch_t1", "motor": "mo_rev", "gear": "gr_35", "batt_center": "ba_aa_nimh", "switch": "sw_slide",
 		"esc": "es_3a", "chip": "cp_8bit", "wheel_fl": "ti_hard", "wheel_fr": "ti_hard", "wheel_rl": "ti_hard", "wheel_rr": "ti_hard",
 		"roller_fl": "ro_plastic", "roller_fr": "ro_plastic", "roller_rl": "ro_plastic", "roller_rr": "ro_plastic",
-		"body": "bo_drop"}},
+		"body": "bo_drop", "brake": "fr_sponge"}},
 	{"name": "Mia", "personality": "prudente", "color": "43a047", "mounts": {
 		"chassis": "ch_t2", "motor": "mo_torque", "gear": "gr_42", "batt_front": "ba_aa_alk", "switch": "sw_slide",
 		"esc": "es_3a", "chip": "cp_8bit", "wheel_fl": "ti_soft", "wheel_fr": "ti_soft", "wheel_rl": "ti_soft", "wheel_rr": "ti_soft",
 		"roller_fl": "ro_bearing", "roller_fr": "ro_bearing", "roller_rl": "ro_bearing", "roller_rr": "ro_bearing",
-		"body": "bo_formula", "wing": "wi_small"}},
+		"body": "bo_formula", "wing": "wi_small", "brake": "fr_plate"}},
 	{"name": "Teo", "personality": "tecnico", "color": "1e88e5", "mounts": {
 		"chassis": "ch_t3", "motor": "mo_end6", "gear": "gr_42", "batt_center": "ba_lipo2s", "switch": "sw_toggle",
 		"esc": "es_3a", "chip": "cp_32bit", "wheel_fl": "ti_med", "wheel_fr": "ti_med", "wheel_rl": "ti_med", "wheel_rr": "ti_med",
 		"roller_fl": "ro_bearing", "roller_fr": "ro_bearing", "roller_rl": "ro_bearing", "roller_rr": "ro_bearing",
-		"damper_l": "da_light", "damper_r": "da_light", "body": "bo_wedge"}},
+		"damper_l": "da_light", "damper_r": "da_light", "body": "bo_wedge", "brake": "fr_sponge"}},
 ]

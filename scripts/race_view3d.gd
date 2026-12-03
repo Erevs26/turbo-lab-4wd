@@ -40,6 +40,7 @@ func setup(p_track: Track, cars: Array, builds: Array, p_theme: Dictionary = {})
 	jump_runs = track.jump_runs
 	_environment()
 	_track_mesh()
+	_decks()
 	_scenery()
 	for k in cars.size():
 		var holder := Node3D.new()
@@ -147,8 +148,16 @@ func _track_mesh() -> void:
 				lines = 0.0
 			if zone == Track.Zone.LOOP and (k / 3) % 2 == 0:
 				col = Color("44474d")
-			if _is_ramp(k):
+			if _is_ramp(k) or _in_kick(k):
 				col = Color("f2c12e") if (k % 2) == 0 else Color("1d1d1d")
+				lines = 0.0
+			# varco nel muro: strisce verdi prima, verde e bianco dentro
+			var gw := _gap_mark(k, L)
+			if gw == 1 and (k / 3) % 2 == 0:
+				col = Color("2fbf5b")
+				lines = 0.0
+			elif gw == 2:
+				col = Color("2fbf5b") if (k / 4) % 2 == 0 else Color("e9efe9")
 				lines = 0.0
 			if k < 4:
 				col = Color.WHITE if ((k / 2) + L) % 2 == 0 else Color("111111")
@@ -161,6 +170,8 @@ func _track_mesh() -> void:
 				[Vector2(u0, d0), Vector2(u1, d0), Vector2(ub1, dist), Vector2(ub0, dist)], col, lines)
 		# spessore del fondo (più alto sui ponti e nel giro della morte)
 		var depth := 0.16 if (_hy(k) > 0.3 or zone == Track.Zone.LOOP) else 0.06
+		if _in_kick(k) or _in_kick(k1):
+			depth = maxf(_hy(k), _hy(k1)) + 0.06   # la rampa di lancio è un blocco pieno
 		var side_col := Color("4a4f56") if depth < 0.1 else Color("c7ccd3")
 		for L in 3:
 			var a0: float = ea[L][0]
@@ -182,7 +193,7 @@ func _track_mesh() -> void:
 					var ob: float = eb[L][sd]
 					if not outer:
 						# parete in comune con la corsia vicina: la disegna una sola delle due
-						if sd == 0 or zone == Track.Zone.CHANGER or zone == Track.Zone.SWITCH:
+						if sd == 0 or zone == Track.Zone.CHANGER or zone == Track.Zone.SWITCH or track.gap_open(k, L):
 							continue
 					var wc := Color("f3f1ec")
 					if (curve or zone == Track.Zone.LOOP) and outer and (k / 3) % 2 == 0:
@@ -491,6 +502,143 @@ func _lane_edges(k: int) -> Array:
 	return out
 
 
+## Campione k sulla rampa di lancio.
+func _in_kick(k: int) -> bool:
+	for kc in track.kicks:
+		if posmod(k - int(kc["start"]), track.n) <= posmod(int(kc["lip"]) - int(kc["start"]), track.n):
+			return true
+	return false
+
+
+## Piste in alto: tavola sopra la strada con frecce turbo, bordi e piloni ai lati.
+func _decks() -> void:
+	if track.decks.is_empty():
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var E: float = Track.EDGE
+	var H: float = Track.DECK_H * S
+	var T := 0.22
+	for d in track.decks:
+		var a: int = d["start"]
+		var len: int = posmod(int(d["end"]) - a, track.n)
+		for j in len:
+			var k := a + j
+			var k1 := k + 1
+			var up0 := Vector3(0, H, 0)
+			var col := Color("f2c12e") if (j / 3) % 3 == 0 else Color("5c636d")
+			if j < 3 or j > len - 4:
+				col = Color.WHITE if (j % 2) == 0 else Color("111111")
+			_quad(st, _pt(k, -E) + up0, _pt(k, E) + up0, _pt(k1, E) + up0, _pt(k1, -E) + up0, col)
+			var dn := Vector3(0, H - T, 0)
+			_quad(st, _pt(k, -E) + dn, _pt(k1, -E) + dn, _pt(k1, E) + dn, _pt(k, E) + dn, Color("8f99a5"))
+			for sd in [-1.0, 1.0]:
+				var o: float = E * sd
+				_quad(st, _pt(k, o) + dn, _pt(k1, o) + dn, _pt(k1, o) + up0, _pt(k, o) + up0, Color("c7ccd3"))
+				# bordino basso
+				var wh := Vector3(0, H + 0.22, 0)
+				_quad(st, _pt(k, o) + up0, _pt(k1, o) + up0, _pt(k1, o) + wh, _pt(k, o) + wh, Color("e9472f") if (j / 4) % 2 == 0 else Color("f3f1ec"))
+				# piloni fuori dalla strada
+				if j % 14 == 0:
+					var po: float = (E + 7.0) * sd
+					var g0 := _pt(k, po)
+					var w := 0.12
+					var side := track.r3[posmod(k, track.n)] * w
+					var fw := track.t3[posmod(k, track.n)] * w
+					var c0 := Color("9aa3ad")
+					for f in [[side, fw], [fw, -side], [-side, -fw], [-fw, side]]:
+						var p0: Vector3 = g0 + f[0] + f[1]
+						var p1: Vector3 = g0 + f[0] - f[1]
+						_quad(st, p0, p1, p1 + Vector3(0, H, 0), p0 + Vector3(0, H, 0), c0)
+					_quad(st, _pt(k, po * 0.0 + E * sd) + dn, _pt(k, po) + dn, _pt(k1, po) + dn, _pt(k1, E * sd) + dn, c0)
+		# fronte della tavola (ci si sbatte se si arriva un po' bassi)
+		var f0 := Vector3(0, H - T, 0)
+		_quad(st, _pt(a, -E) + f0, _pt(a, E) + f0, _pt(a, E) + Vector3(0, H, 0), _pt(a, -E) + Vector3(0, H, 0), Color("e9472f"))
+	var m := StandardMaterial3D.new()
+	m.vertex_color_use_as_albedo = true
+	m.vertex_color_is_srgb = true
+	m.roughness = 0.6
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	st.generate_normals()
+	MK.mesh(self, st.commit(), Vector3.ZERO, m)
+
+
+## Meteo: neve della bufera, sabbia, spruzzi del mare, foglie della brezza (attaccati alla telecamera).
+func set_weather(w: Dictionary) -> void:
+	var kind: String = w.get("kind", "calma")
+	if kind == "calma" or cam == null:
+		return
+	var p := CPUParticles3D.new()
+	var dir := float(w.get("dir", 1))
+	var col := Color(1, 1, 1, 0.9)
+	var amount := 260
+	var size := 0.035
+	var speed := 6.0
+	match kind:
+		"bufera":
+			amount = 520
+			size = 0.04
+			speed = 9.0
+		"sabbia":
+			col = Color(0.85, 0.66, 0.42, 0.55)
+			amount = 420
+			size = 0.03
+			speed = 10.0
+		"mare":
+			col = Color(0.85, 0.95, 1.0, 0.5)
+			amount = 140
+			size = 0.025
+			speed = 8.0
+		"brezza":
+			col = Color(0.45, 0.65, 0.3, 0.85)
+			amount = 50
+			size = 0.04
+			speed = 4.0
+	p.amount = amount
+	p.lifetime = 1.6
+	p.local_coords = false
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	p.emission_box_extents = Vector3(7, 3, 6)
+	p.position = Vector3(0, 0.5, -5)
+	p.direction = Vector3(dir, -0.35, 0)
+	p.spread = 12.0
+	p.gravity = Vector3(0, -0.5, 0)
+	p.initial_velocity_min = speed * 0.7
+	p.initial_velocity_max = speed
+	var qm := QuadMesh.new()
+	qm.size = Vector2(size, size)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	qm.material = mat
+	p.mesh = qm
+	cam.add_child(p)
+
+
+## Macchina trasparente (dopo lo schianto in un varco): si cambia solo quando serve.
+func _set_ghost(holder: Node3D, on: bool) -> void:
+	if bool(holder.get_meta("ghost", false)) == on:
+		return
+	holder.set_meta("ghost", on)
+	for g in holder.find_children("*", "GeometryInstance3D", true, false):
+		(g as GeometryInstance3D).transparency = 0.6 if on else 0.0
+
+
+## Segni del varco sulla corsia L nel campione k: 0 niente, 1 avviso prima, 2 dentro il varco.
+func _gap_mark(k: int, L: int) -> int:
+	for g in track.gaps:
+		if L != int(g["pair"]) and L != int(g["pair"]) + 1:
+			continue
+		var into := posmod(k - int(g["start"]) + track.n / 2, track.n) - track.n / 2
+		if into >= 0 and into <= Track.GAP_LEN:
+			return 2
+		if into >= -Track.GAP_WARN and into < 0:
+			return 1
+	return 0
+
+
 ## Parete che va dallo spostamento oa (campione k) a ob (campione k+1).
 func _wall2(st: SurfaceTool, k: int, oa: float, ob: float, col: Color) -> void:
 	var t := WALL_T / S * 0.5
@@ -711,7 +859,7 @@ func update_view(cars: Array, player, delta: float) -> void:
 		var up := track.up_at(c.idx + 0.5)
 		var b: Basis
 		if c.state == 1:  # fuori pista: vola via, gira e cade a terra
-			var t: float = 1.0 - clampf(c.out_timer / c.out_penalty, 0.0, 1.0)
+			var t: float = 1.0 - clampf(c.out_timer / c.out_total, 0.0, 1.0)
 			var y0: float = c.out_y * S
 			var fall := clampf(t * 1.5, 0.0, 1.0)
 			var y := lerpf(y0, 0.0, fall * fall) + sin(minf(t * 2.5, 1.0) * PI) * (1.4 if y0 < 0.6 else 0.5)
@@ -722,12 +870,16 @@ func update_view(cars: Array, player, delta: float) -> void:
 		else:
 			holder.visible = true
 			if c.airborne:
-				p3.y = _car_height(c, p3.y)
-				fwd = Vector3(fwd.x, fwd.y * 0.4, fwd.z).normalized()
+				p3.y = float(c.air_h) * S
+				var pitch := clampf(float(c.air_vz) / maxf(float(c.v), 1.0), -0.5, 0.5)
+				fwd = Vector3(fwd.x, pitch, fwd.z).normalized()
 				up = Vector3.UP
+			elif c.on_high:
+				p3.y += Track.DECK_H * S
 			p3 += up * (float(c.hop) + float(c.sw_h)) * S
 			b = Basis.looking_at(fwd, up)
 		holder.transform = Transform3D(b, p3)
+		_set_ghost(holder, c.ghost_t > 0.0)
 		_update_fx(c, holder, delta)
 		_update_aura(c, holder, delta)
 	# telecamera da dietro, morbida; nel giro della morte si gira con la pista
@@ -765,7 +917,13 @@ func update_view(cars: Array, player, delta: float) -> void:
 			bi -= 1.0
 			back += track.seg_len(player.lane, floori(bi))
 		var lat: float = track.lane_offset(player.lane) * 0.6 + (track.lane_offset(player.lane, bi) - track.lane_offset(player.lane))
-		target = surface(bi, lat) + track.up_at(bi) * (1.15 if near_loop else 1.6)
+		var ch := 1.15 if near_loop else 1.6
+		var under: bool = track.deck[posmod(floori(bi), track.n)] == 1 or track.deck[posmod(pi, track.n)] == 1
+		if player.on_high:
+			ch += Track.DECK_H * S
+		elif under:
+			ch = 0.85   # sotto la pista in alto: telecamera bassa per non finirci dentro
+		target = surface(bi, lat) + track.up_at(bi) * ch
 	if not _cam_init:
 		cam.position = target
 		_cam_init = true
@@ -963,8 +1121,9 @@ func _stand_spot(edge_u: float) -> Array:
 ## Vero se vicino al campione k c'è un giro della morte (lì niente oggetti a bordo pista).
 func _near_loop(k: int) -> bool:
 	for d in range(-24, 25, 4):
-		if track.zones[posmod(k + d, track.n)] == Track.Zone.LOOP:
-			return true
+		var kk := posmod(k + d, track.n)
+		if track.zones[kk] == Track.Zone.LOOP or track.deck[kk] == 1:
+			return true   # (anche la pista in alto: niente pali che la bucano)
 	return false
 
 

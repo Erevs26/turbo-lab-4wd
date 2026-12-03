@@ -537,6 +537,17 @@ static func part_model(n: Node3D, p: Dictionary, side: float, body_col: Color) -
 			for z in [-0.08, 0.08]:
 				MK.cyl(n, dr, 0.038, Vector3(0, 0.021, z), col, Vector3.ZERO, 0.9)
 				MK.cyl(n, 0.01, 0.044, Vector3(0, 0.021, z), SILVER, Vector3.ZERO, 0.9, 6)
+		"freno":
+			# piastra sotto la coda con i pattini che toccano la pista quando si frena
+			var pc := Color("1b1b1b") if p["id"] == "fr_double" else Color("37474f")
+			MK.box(n, Vector3(0.34, 0.012, 0.13), Vector3(0, 0, 0), pc, 0.3 if p["id"] == "fr_double" else 0.0)
+			var pad := Color("ff7a1a") if p["id"] == "fr_sponge" else Color("2a2a2a")
+			var rows := [0.0] if p["id"] != "fr_double" else [-0.035, 0.035]
+			for z in rows:
+				for x in [-0.1, 0.1]:
+					MK.box(n, Vector3(0.08, 0.022, 0.05 if rows.size() > 1 else 0.09), Vector3(x, -0.016, z), pad)
+			for x in [-0.15, 0.15]:
+				MK.cyl(n, 0.008, 0.02, Vector3(x, 0.008, 0), SILVER, Vector3.ZERO, 0.9, 6)
 		"alettone":
 			var span := float(p["span"])
 			var h := float(p["height"])

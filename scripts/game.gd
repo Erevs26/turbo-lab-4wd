@@ -5,7 +5,7 @@ const BL = preload("res://scripts/build_logic.gd")
 
 const SAVE_PATH := "user://save_v2.json"
 const SLOT_COUNT := 3
-const STAT_KEYS := ["top", "accel", "grip", "stab", "autonomy", "react", "rob"]
+const STAT_KEYS := ["top", "accel", "grip", "stab", "autonomy", "react", "rob", "brake"]
 const STAT_NAMES := {
 	"top": "Velocità",
 	"accel": "Scatto",
@@ -14,6 +14,7 @@ const STAT_NAMES := {
 	"autonomy": "Batteria",
 	"react": "Riflessi",
 	"rob": "Robustezza",
+	"brake": "Frenata",
 }
 const STYLES := {
 	"freccia": {"name": "Freccia", "short": "FULMINE", "special": "SCIA FULMINE", "desc": "Velocità pura sui rettilinei",

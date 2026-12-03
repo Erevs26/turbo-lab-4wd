@@ -35,7 +35,7 @@ Per cambiare schermata si usa `Game.go(percorso)`: la dissolvenza copre il caric
 | --- | --- | --- |
 | Turbo (acceleratore) | TURBO (frecce) | D o freccia destra |
 | Frena | FRENO (disco) | A o freccia sinistra |
-| Cambio corsia | CORSIA (vicino alla zona di cambio) | Q / E |
+| Cambio corsia | scorri il dito ◄ ► (zone di cambio, varchi nel muro; in volo sposta la macchina contro il vento) | Q / E |
 | Tifo, carica la mossa | CARICA (megafono) | Spazio |
 | Mossa speciale | simbolo dello stile, si accende quando è carica | Invio |
 
@@ -49,11 +49,11 @@ Per cambiare schermata si usa `Game.go(percorso)`: la dissolvenza copre il caric
 - `scripts/mechanic.gd`: Mastro Volt, il meccanico: consigli sui pezzi che non vanno d'accordo e commento dopo la gara
 - `scripts/mech_buddy.gd`: Mastro Volt a figura intera, disegnato e animato, con il fumetto
 - `scripts/part_info.gd`: spiegazioni semplici dei pezzi (pallini da 1 a 5)
-- `scripts/sfx.gd`: suoni sintetizzati al volo (clic, avvitatore, ronzio del motore sul rullo; in gara il motore che sale con la velocità e urla col TURBO, e lo stridio dei freni)
+- `scripts/sfx.gd`: suoni sintetizzati al volo (officina; in gara il motorino che fischia con i giri, spazzole, ingranaggi sotto sforzo, gomme su asfalto, sabbia e ghiaccio, freni, avversari vicini, pubblico, botte, salti e schianti)
 - `tools/buddy_preview.gd`: anteprima delle pose di Mastro Volt
 - `scripts/mesh_kit.gd`, `scripts/part_models.gd`: modelli 3D generati dal codice
 - `scripts/body_shape.gd`: carrozzerie a guscio con parafanghi e passaruota
-- `scripts/track.gd`, `scripts/race_car.gd`, `scripts/race.gd`: gara (simulazione). Senza TURBO la macchina rallenta fino alla velocità di crociera; sulla pista ci sono smistatori (la corsia di un lato passa sopra le altre), bivi (una corsia fa un'altra strada per circa 3 secondi), ghiaccio, sabbia, frecce turbo, dossi e parabolica
+- `scripts/track.gd`, `scripts/race_car.gd`, `scripts/race.gd`: gara (simulazione). Senza TURBO la macchina rallenta fino alla velocità di crociera; sulla pista ci sono smistatori (la corsia di un lato passa sopra le altre), bivi (una corsia fa un'altra strada per circa 3 secondi), ghiaccio, sabbia, frecce turbo, dossi e parabolica. Varchi nel muro tra due corsie (pochi, a caso a ogni gara): si passa scorrendo il dito sulle strisce verdi e bianche, se si sbaglia si sbatte, si torna un po' indietro e per mezzo secondo si è trasparenti. Rampe di lancio: veloci si vola, il vento della pista (meteo in `tracks.gd`) sposta la macchina e lo scorrimento del dito la corregge; tenendo TURBO in volo si arriva sulla pista in alto (frecce turbo, niente muri tra le corsie). Peso e freno contano: frenata (pezzo freno, scheda, gomme, peso), velocità servita su ponti e giri della morte, spinte negli urti
 - `scripts/race_view3d.gd`: pista 3D, ambiente all'aperto e telecamera da dietro
 - `scripts/bench_scene.gd`: banco da lavoro 3D dell'officina
 - `scripts/tracks.gd`: le 5 piste (tracciati e ambientazioni); ognuna ha 2-3 cose che solo lei ha

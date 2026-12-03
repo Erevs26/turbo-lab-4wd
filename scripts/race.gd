@@ -56,6 +56,10 @@ var btn_brake: Hud.HudButton
 var btn_cheer: Hud.HudButton
 var btn_special: Hud.HudButton
 var sign_label: Label
+var weather_label: Label
+var _snd_air := false
+var _snd_walls := 0
+var _snd_state := 0
 var sfx: Node
 var pops: Array = []
 var touches := {}
@@ -75,6 +79,13 @@ func _ready() -> void:
 	track_def = Tracks.get_track(tid)
 	track = Track.new()
 	track.build(track_def)
+	# varchi nel muro: pochi e in posti diversi a ogni gara (-- --seed=N per le prove)
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--seed="):
+			rng.seed = int(a.substr(7))
+	track.make_gaps(rng, 2 + rng.randi() % 2)
 	add_child(track)
 	_spawn_cars()
 	# solo per le foto di prova: -- --start-at=campione (sposta tutte le macchine avanti)
@@ -90,6 +101,7 @@ func _ready() -> void:
 	view = View3D.new()
 	add_child(view)
 	view.setup(track, cars, builds, Tracks.theme_of(track_def))
+	view.set_weather(track_def.get("weather", {}))
 	if not autoplay:
 		music = Music.new()
 		add_child(music)
@@ -134,6 +146,7 @@ func _spawn_cars() -> void:
 			c.personality = e["personality"]
 			c.use_brain = true
 		c.setup(track, BL.race_visual(b), info)
+		c.weather = track_def.get("weather", {})
 		builds.append(b)
 		var g: Array = grid[k]
 		c.lane = float(g[0])
@@ -361,6 +374,35 @@ func _sign_text() -> String:
 		return ("CAMBIO CORSIA ◄ ►  ·  " + split_txt) if split_txt != "" else "CAMBIO CORSIA: SCORRI IL DITO ◄ ►"
 	if track.zone_at(i) == Track.Zone.SWITCH:
 		return "SMISTATORE: TI CAMBIA CORSIA DA SOLO"
+	# salti: in volo, pista in alto, rampa in arrivo
+	var deck_near := false
+	for k in range(0, 90, 6):
+		if track.deck[posmod(i + k, track.n)] == 1:
+			deck_near = true
+	if player.airborne:
+		if deck_near and not player.on_high and player.air_vz > -60.0:
+			return "TIENI PREMUTO TURBO PER SALIRE SULLA PISTA IN ALTO!"
+		if absf(player.wind_accel()) > 40.0:
+			return "IN VOLO: SCORRI IL DITO %s CONTRO IL VENTO" % ("◄" if player.wind_accel() > 0.0 else "►")
+		return "IN VOLO!"
+	if player.on_high:
+		return "PISTA IN ALTO: FRECCE TURBO E NIENTE MURI TRA LE CORSIE"
+	for kc in track.kicks:
+		var dk := posmod(int(kc["start"]) - i, track.n)
+		if dk < look + 20:
+			for k in range(0, 160, 6):
+				if track.deck[posmod(int(kc["lip"]) + k, track.n)] == 1:
+					return "RAMPA: VAI FORTE E TIENI TURBO IN VOLO PER LA PISTA IN ALTO"
+			return "RAMPA: SE VAI FORTE SI VOLA"
+	# varco nel muro accanto alla corsia del giocatore
+	for dir in [-1, 1]:
+		var g := track.gap_near(i, player.lane_int(), dir)
+		if not g.is_empty():
+			var side := "DESTRA" if dir > 0 else "SINISTRA"
+			if int(g["into"]) < 0:
+				return "VARCO A %s: ASPETTA IL VERDE E BIANCO" % side
+			if int(g["into"]) + 26 <= Track.GAP_LEN + 2:
+				return "VARCO A %s: ADESSO!" % side
 	var ft: Dictionary = track.next_feature(i, look)
 	if not ft.is_empty():
 		if ft["type"] == Track.Zone.LOOP:
@@ -420,11 +462,11 @@ func _collisions() -> void:
 	var n := track.n
 	for a in cars.size():
 		var ca = cars[a]
-		if ca.state == RaceCar.State.OUT or ca.hop > 0.0 or ca.sw_h >= 8.0:
+		if ca.state == RaceCar.State.OUT or ca.hop > 0.0 or ca.sw_h >= 8.0 or ca.ghost_t > 0.0 or ca.airborne:
 			continue
 		for b in range(a + 1, cars.size()):
 			var cb = cars[b]
-			if cb.state == RaceCar.State.OUT or cb.hop > 0.0 or cb.sw_h >= 8.0:
+			if cb.state == RaceCar.State.OUT or cb.hop > 0.0 or cb.sw_h >= 8.0 or cb.ghost_t > 0.0 or cb.airborne or cb.on_high != ca.on_high:
 				continue
 			var gap: float = fposmod(cb.progress() - ca.progress() + n * 0.5, n) - n * 0.5
 			var lat: float = absf(ca.lateral() - cb.lateral())
@@ -456,8 +498,10 @@ func _collisions() -> void:
 					back.lap -= 1
 				var dv: float = back.v - front.v
 				if dv > 0.0:
-					front.v += dv * 0.35
-					back.v -= dv * 0.7
+					# chi pesa di più spinge di più e rallenta di meno
+					var share: float = back.mass / maxf(back.mass + front.mass, 1.0)
+					front.v += dv * 0.7 * share
+					back.v -= dv * 1.4 * (1.0 - share)
 					if dv > 180.0:
 						back.wobble += 0.12 * back.wob_k
 						front.wobble += 0.08 * front.wob_k
@@ -550,6 +594,13 @@ func _build_hud() -> void:
 	btn_boost = _hud_button("TURBO", "turbo", "boost", 160, Color("2fd36b"))
 	btn_cheer = _hud_button("CARICA", "carica", "cheer", 112, Color("3aa0ff"))
 	btn_special = _hud_button("", player.style, "special", 122, player.special_color())
+	weather_label = _label(17)
+	var w: Dictionary = track_def.get("weather", {})
+	var strength: float = float(w.get("wind", 0.0)) + float(w.get("gust", 0.0))
+	var n_ar := 0 if strength <= 0.0 else (1 if strength < 150.0 else (2 if strength < 280.0 else 3))
+	var ar := ("►" if int(w.get("dir", 1)) > 0 else "◄").repeat(n_ar)
+	weather_label.text = "%s %s" % [w.get("name", "NIENTE VENTO"), ar]
+	weather_label.add_theme_color_override("font_color", Color("9fe3ff") if n_ar < 2 else Color("ffd23f"))
 	sign_label = _label(21)
 	sign_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sign_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
@@ -595,6 +646,7 @@ func _layout_hud() -> void:
 	btn_cheer.position = Vector2(250, vs.y - 78)
 	btn_boost.position = Vector2(vs.x - 108, vs.y - 104)
 	btn_special.position = Vector2(vs.x - 264, vs.y - 82)
+	weather_label.position = Vector2(14, 206)
 	sign_label.position = Vector2(330, vs.y - 96)   # tra i pulsanti, senza coprirli
 	sign_label.size = Vector2(vs.x - 660, 84)
 
@@ -716,12 +768,38 @@ func _update_sound() -> void:
 	sfx.motor_boost = 1.0 if (player.boosting and phase == 1) else 0.0
 	sfx.brake = 1.0 if (player.braking and player.v > 40.0 and player.state == RaceCar.State.RUN) else 0.0
 	sfx.motor_rough = 0.6 if player.state == RaceCar.State.BROKEN else 0.0
+	sfx.motor_load = clampf(player.accel_now / 400.0, 0.0, 1.0)
+	sfx.air = 1.0 if player.airborne else 0.0
+	var sf: int = track.surf_at(player.lane, floori(player.idx))
+	sfx.surface = 1 if sf == Track.Surf.SAND else (2 if sf == Track.Surf.ICE else 0)
+	var near := 0.0
+	for c in cars:
+		if c == player or c.state != RaceCar.State.RUN:
+			continue
+		var gap: float = absf(fposmod(c.progress() - player.progress() + track.n * 0.5, track.n) - track.n * 0.5)
+		near = maxf(near, clampf(1.0 - gap / 45.0, 0.0, 1.0))
+	sfx.others = near
+	var from_start := minf(fposmod(player.idx, track.n), track.n - fposmod(player.idx, track.n))
+	sfx.crowd = clampf(1.0 - from_start / 160.0, 0.0, 1.0) * 0.6 if phase >= 1 else 0.3
+	# botte, decolli, atterraggi e schianti
+	if player.airborne and not _snd_air:
+		sfx.play("whoosh", 1.0)
+	elif not player.airborne and _snd_air and player.state == RaceCar.State.RUN:
+		sfx.play("thud", 1.0)
+	_snd_air = player.airborne
+	var walls := int(player.events.get("wall", 0)) + int(player.events.get("crash", 0))
+	if walls > _snd_walls:
+		sfx.play("hit", randf_range(0.9, 1.1))
+	_snd_walls = walls
+	if player.state == RaceCar.State.OUT and _snd_state != RaceCar.State.OUT:
+		sfx.play("crash", 1.0)
+	_snd_state = player.state
 
 
 ## Gli avversari sono un po' più forti dei loro pezzi: qualche punto in più di velocità, spunto, tenuta e stabilità.
 func _stronger(info: Dictionary) -> Dictionary:
 	var out := info.duplicate(true)
 	var st: Dictionary = out["stats"]
-	for k in ["top", "accel", "grip", "stab", "react"]:
+	for k in ["top", "accel", "grip", "stab", "react", "brake"]:
 		st[k] = minf(100.0, float(st.get(k, 50.0)) + BOT_BONUS)
 	return out

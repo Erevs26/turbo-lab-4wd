@@ -276,6 +276,8 @@ static func debrief(car, place: int, total: int) -> String:
 		lines.append("Sei caduto nel giro della morte: arrivaci col TURBO, senza frenare. Un motore con più giri aiuta.")
 	if int(ev.get("out_bridge_slow", 0)) + int(ev.get("out_slow", 0)) > 0:
 		lines.append("Sul ponte eri troppo piano: non frenare in salita.")
+	if int(ev.get("out_gap", 0)) > 0:
+		lines.append("Hai sbattuto in un varco %d volte: aspetta di essere sulle strisce verdi e bianche, poi scorri il dito." % int(ev["out_gap"]))
 	if int(ev.get("out_bridge_fast", 0)) > 0:
 		lines.append("Sul ponte eri troppo forte e sei volato via: frena un po' prima della salita, o monta gli smorzatori.")
 	if int(ev.get("out_wobble", 0)) > 0:

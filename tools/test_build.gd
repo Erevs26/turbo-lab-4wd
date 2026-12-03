@@ -20,7 +20,7 @@ func full_build() -> Dictionary:
 	var b := BL.new_build()
 	BL.do_mount(b, "chassis", "ch_t1")
 	for pair in [["motor", "mo_base"], ["gear", "gr_42"], ["batt_center", "ba_aa_alk"], ["switch", "sw_slide"],
-			["esc", "es_3a"], ["chip", "cp_8bit"], ["body", "bo_wedge"], ["sensor_front", "se_ir"]]:
+			["esc", "es_3a"], ["chip", "cp_8bit"], ["body", "bo_wedge"], ["sensor_front", "se_ir"], ["brake", "fr_sponge"]]:
 		if BL.can_mount(b, pair[0], pair[1]) != "":
 			check(false, "montabile %s su %s" % [pair[1], pair[0]])
 		BL.do_mount(b, pair[0], pair[1])

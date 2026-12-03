@@ -23,7 +23,7 @@ const BAD_COL := Color("d43c3c")
 
 const TABS := [["montaggio", "Montaggio"], ["carrozzeria", "Carrozzeria"], ["analisi", "Analisi"]]
 const BENCH_LEN := 10.0
-const SCREW_CATS := ["motore", "ingranaggi", "batteria", "interruttore", "scheda", "chip", "sensore", "smorzatore"]
+const SCREW_CATS := ["motore", "ingranaggi", "batteria", "interruttore", "scheda", "chip", "sensore", "smorzatore", "freno"]
 
 var build: Dictionary
 var tab := "montaggio"
@@ -834,6 +834,10 @@ func _update_guide() -> void:
 			s = tips_s + ("\n" + s if s != "" else "")
 		else:
 			s += ("\n\n" if s != "" else "") + tips_s
+	if not BL.chassis(build).is_empty():
+		var wt := float(BL.compute(build)["weight"])
+		s = "[color=%s][b]Peso della macchina: %d g su %d[/b][/color]
+" % ["#d43c3c" if wt > Catalog.WEIGHT_LIMIT else "#2a6fb0", int(wt), int(Catalog.WEIGHT_LIMIT)] + s
 	guide_text.text = Game.it(s)
 	_buddy_idle()
 	overlay.queue_redraw()
@@ -1081,6 +1085,8 @@ func _spec_bbcode(p: Dictionary) -> String:
 			rows = [["Volt", "da %.1f a %.1f V" % [float(p["vmin"]), float(p["vmax"])]]]
 		"smorzatore":
 			rows = [["Stabilità", "+%d" % int(p["stab"])]]
+		"freno":
+			rows = [["Forza frenante", "+%d%%" % roundi(float(p["power"]) * 100.0)]]
 		"carrozzeria":
 			rows = [["Resistenza all'aria", "%.2f" % float(p["cd"])], ["Carico", "%d" % int(p["df"])], ["Robustezza", "+%d" % int(p["rob"])]]
 		"alettone":

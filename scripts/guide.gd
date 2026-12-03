@@ -35,6 +35,9 @@ const STEPS := [
 	{"id": "sensors", "tab": "montaggio", "cat": "sensore", "title": "Sensori (facoltativo)", "optional": true,
 		"say": "I sensori sono come occhi e orecchie per il chip. Puoi anche saltarli.",
 		"why": "Ogni sensore aiuta in qualcosa: partenze, salti o curve. Puoi saltare questo passo."},
+	{"id": "brake", "tab": "montaggio", "cat": "freno", "title": "Freno (facoltativo)", "optional": true,
+		"say": "Il freno è un pattino sotto la coda: quando premi FRENO striscia sulla pista.",
+		"why": "Senza freno la macchina frena solo col motore, cioè poco. Un freno forte pesa di più. Puoi saltare questo passo."},
 	{"id": "body", "tab": "carrozzeria", "cat": "carrozzeria", "title": "Monta la carrozzeria",
 		"say": "Ora la parte più bella: la carrozzeria! Scegli forma e colore.",
 		"why": "Una forma affilata va più forte in rettilineo. Una forma con alettone tiene meglio in curva."},
@@ -79,6 +82,8 @@ static func step_done(step: Dictionary, build: Dictionary, bench_done: bool, ver
 			return mounts.has("chip")
 		"sensors":
 			return BL.find_mount_of_type(build, "sensor") != ""
+		"brake":
+			return mounts.has("brake")
 		"w_bat_sw":
 			return _wired(build, on, "$bat.p", "$sw.a") or _wired(build, on, "$bat.p", "$sw.b")
 		"w_sw_vin":

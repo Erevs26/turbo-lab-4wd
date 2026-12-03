@@ -6,7 +6,7 @@ const Track = preload("res://scripts/track.gd")
 
 enum State { RUN, OUT, FINISHED, BROKEN }
 
-const BRAKE_DECEL := 750.0
+const BRAKE_DECEL := 750.0   # frenata di riferimento (statistica Frenata 55)
 const COAST_DECEL := 140.0
 const CRUISE := 0.6         # senza TURBO il motore va al minimo: la macchina scende a questa frazione della velocità
 const SAND_K := 0.7          # sulla sabbia la macchina va più piano
@@ -21,6 +21,14 @@ const LOOP_GRAV := 0.5      # nel giro della morte la gravità conta in proporzi
 const CLIMB_HELP := 0.7      # quanto il motore aiuta in salita (per le previsioni)
 const REF_LEN := 4700.0      # lunghezza delle piste vecchie: la batteria si adatta alla pista
 const CAR_LEN := 46.0
+const AIR_G := 800.0         # gravità in volo (px/s²)
+const AIR_THRUST := 560.0    # TURBO tenuto in volo: le ruote che girano a vuoto la tengono su
+const KICK_V0 := 330.0       # sotto questa velocità la rampa di lancio si passa senza volare
+const KICK_LIFT := 0.95
+const CANYON_LIFT := 0.6
+const CANYON_SOFT := 0.6     # la rampa dopo il canyon attutisce l'atterraggio
+const CANYON_KICK := 120.0   # la rampa del canyon è ripida: spinta in alto in più
+const AIR_STEER := 120.0     # quanto sposta di lato uno scorrimento del dito in volo (px/s)
 const CAR_W := 30.0
 
 var track: Track
@@ -45,6 +53,9 @@ var out_penalty := 1.6
 var wheel_scale := 1.0
 var wing := "a_none"
 var wob_k := 1.0
+var brake_decel := BRAKE_DECEL   # frenata vera: freno montato, gomme e peso
+var mass := 150.0             # grammi
+var mass_k := 1.0             # peso rispetto a una macchina media (150 g)
 
 # Stato
 var state := State.RUN
@@ -89,6 +100,18 @@ var sw_to := 0
 var sw_over := false     # vero se passi sopra il ponticello
 var sw_h := 0.0          # altezza sul ponticello (px)
 var brain_want := 1
+var air_h := 0.0          # in volo: altezza vera (px)
+var air_vz := 0.0         # in volo: velocità verso l'alto
+var air_lat := 0.0        # in volo: spostamento di lato (vento e scorrimenti del dito)
+var air_lat_v := 0.0
+var air_steers := 0
+var on_high := false      # sulla pista in alto
+var weather := {}         # meteo della pista: vento, raffiche, quanto si riesce a correggere
+var wind_t := 0.0
+var brain_steer_cd := 0.0
+var ghost_t := 0.0        # dopo lo schianto in un varco: trasparente, le altre macchine passano attraverso
+var out_dist := 150.0     # quanto vola via quando esce (nello schianto contro il varco poco)
+var brain_gap_done := -1
 
 # Guasti ed effetti elettrici (dai consigli del meccanico)
 var fx: Dictionary = {}
@@ -123,6 +146,9 @@ func setup(p_track: Track, p_eq: Dictionary, info: Dictionary) -> void:
 	capacity = (55.0 + 1.1 * stats["autonomy"]) * maxf(1.0, track.length / REF_LEN)
 	delay = 0.42 - 0.0034 * stats["react"]
 	wob_k = clampf(1.15 - 0.006 * float(stats["stab"]), 0.5, 1.2)
+	brake_decel = 420.0 + 6.0 * float(stats.get("brake", 55.0))
+	mass = float(info.get("weight", 150.0))
+	mass_k = clampf(mass / 150.0, 0.75, 1.35)
 	fx = info.get("effects", {})
 	if float(fx.get("chip_glitch", 0.0)) > 0.0:
 		delay += 0.1 * float(fx["chip_glitch"])
@@ -148,7 +174,12 @@ func lane_int() -> int:
 
 
 func lateral() -> float:
-	return track.lane_offset(lane, idx)
+	return track.lane_offset(lane, idx) + (air_lat if airborne else 0.0)
+
+
+## Strato su cui si trova: le macchine in volo o sulla pista in alto non urtano quelle sulla strada.
+func layer() -> int:
+	return 2 if airborne else (1 if on_high else 0)
 
 
 # ---------------------------------------------------------------- limiti di ponti e giro della morte
@@ -159,7 +190,7 @@ func _special(st: String) -> bool:
 
 ## Sotto questa velocità in cima al ponte la macchina non ce la fa e cade.
 func bridge_lo() -> float:
-	return (60.0 + 0.25 * vmax) * (0.6 if _special("montagna") else 1.0)
+	return (60.0 + 0.25 * vmax) * (0.6 if _special("montagna") else 1.0) * (0.9 + 0.1 * mass_k)
 
 
 ## Sul ghiaccio gli avversari tengono più margine (scivolare lì costa caro).
@@ -174,7 +205,7 @@ func bridge_hi() -> float:
 
 ## Velocità minima in cima al giro della morte.
 func loop_need() -> float:
-	return 0.45 * vmax * (0.6 if _special("montagna") else 1.0)
+	return 0.45 * vmax * (0.6 if _special("montagna") else 1.0) * (0.9 + 0.1 * mass_k)
 
 
 ## Quanto pesa la gravità nel giro della morte: così ogni macchina deve entrarci a circa
@@ -288,6 +319,7 @@ func sim(dt: float, now: float, cars: Array) -> void:
 	cheer_cd -= dt
 	cross_cd -= dt
 	special_t = maxf(0.0, special_t - dt)
+	ghost_t = maxf(0.0, ghost_t - dt)
 	nudge = move_toward(nudge, 0.0, dt * 6.0)
 	wobble = maxf(0.0, wobble - dt * 0.5)
 	# balzo del falco: nel primo secondo della mossa
@@ -338,16 +370,18 @@ func sim(dt: float, now: float, cars: Array) -> void:
 		target *= SAND_K
 	elif sf == Track.Surf.ARROWS:
 		target *= ARROWS_K
+	if on_high:
+		target *= ARROWS_K   # la pista in alto è tutta frecce turbo
 	target = maxf(target, 1.0)
 
 	if airborne:
 		v = move_toward(v, 0.0, 30.0 * dt)
 	elif brake:
-		v = maxf(60.0 if sl < 0.05 else 0.0, v - BRAKE_DECEL * dt)
+		v = maxf(60.0 if sl < 0.05 else 0.0, v - brake_decel * dt)
 	else:
 		# motore elettrico: spinge tanto da fermo e sempre meno avvicinandosi alla sua velocità
 		var a := acc * MOTOR_K * (1.3 if boost else 1.0) * (1.6 if sprint else 1.0)
-		if sf == Track.Surf.ARROWS:
+		if sf == Track.Surf.ARROWS or on_high:
 			a *= 1.6
 		if zone == Track.Zone.LOOP:
 			a *= LOOP_MOTOR   # in verticale le ruote spingono meno
@@ -390,17 +424,9 @@ func sim(dt: float, now: float, cars: Array) -> void:
 		else:
 			slip = maxf(0.0, slip - dt * 2.0)
 
-	# Salti
-	if zone == Track.Zone.JUMP and not airborne:
-		airborne = true
-	elif zone != Track.Zone.JUMP and airborne:
-		airborne = false
-		var limit := jump_limit()
-		if v > limit:
-			_course_out("Atterraggio sbagliato!", "out_jump")
-			return
-		if v > limit * 0.85:
-			wobble += 0.25 * wob_k
+	# Salti: rampe di lancio, canyon e pista in alto (con il vento)
+	if _air_step(i, dt, boost):
+		return
 
 	# Cime di ponti e giri della morte: si controlla la velocità quando ci si passa sopra
 	var crossed := posmod(i - _last_i, track.n)
@@ -455,6 +481,21 @@ func sim(dt: float, now: float, cars: Array) -> void:
 			sw_h = 0.0
 
 	# Cambio corsia
+	if lane_req != 0 and airborne:
+		# in volo lo scorrimento del dito sposta la macchina di lato (contro il vento)
+		var sdir := lane_req
+		lane_req = 0
+		if air_steers < 4:
+			air_steers += 1
+			air_lat_v += float(sdir) * AIR_STEER * float(weather.get("steer", 1.0))
+	if lane_req != 0 and on_high and lane_change_start < 0.0:
+		# sulla pista in alto non ci sono muri tra le corsie
+		var tl2 := lane_int() + lane_req
+		lane_req = 0
+		if tl2 >= 0 and tl2 <= 2:
+			lane_from = lane
+			lane_target = tl2
+			lane_change_start = progress()
 	if lane_req != 0:
 		var dir := lane_req
 		lane_req = 0
@@ -468,6 +509,19 @@ func sim(dt: float, now: float, cars: Array) -> void:
 			lane_target = tl
 			lane_change_start = progress()
 			wobble += 0.28 * wob_k * (0.3 if _special("artiglio") else 1.0)
+		elif hop <= 0.0 and not track.gap_near(i, lane_int(), dir).is_empty():
+			var g := track.gap_near(i, lane_int(), dir)
+			var into: int = g["into"]
+			if into >= 0 and into + 26 <= Track.GAP_LEN + 2:
+				# dentro il varco al momento giusto: si passa nell'altra corsia
+				lane_from = lane
+				lane_target = tl
+				lane_change_start = progress()
+				wobble += 0.2 * wob_k * (0.3 if _special("artiglio") else 1.0)
+				events["gap_ok"] = int(events.get("gap_ok", 0)) + 1
+			else:
+				_gap_crash(into < 0)
+				return
 		elif hop <= 0.0:
 			# c'è il muro: botta, rallenta e traballa
 			v *= 0.88
@@ -488,9 +542,9 @@ func sim(dt: float, now: float, cars: Array) -> void:
 		return
 
 	# Macchina davanti nella stessa corsia: si resta dietro (la mossa del falco ci salta sopra)
-	if hop <= 0.0 and sw_h < 8.0:
+	if hop <= 0.0 and sw_h < 8.0 and ghost_t <= 0.0:
 		for c in cars:
-			if c == self or c.state == State.OUT or c.hop > 0.0 or c.sw_h >= 8.0:
+			if c == self or c.state == State.OUT or c.hop > 0.0 or c.sw_h >= 8.0 or c.ghost_t > 0.0 or c.layer() != layer():
 				continue
 			if absf(c.lateral() - lateral()) < CAR_W:
 				var gap: float = fposmod(c.progress() - progress() + track.n * 0.5, track.n) - track.n * 0.5
@@ -498,6 +552,148 @@ func sim(dt: float, now: float, cars: Array) -> void:
 					v = lerpf(v, c.v * 0.97, 0.5)
 
 	_advance(v * dt)
+
+
+## Vento laterale della pista (px/s²): costante più raffiche. Chi pesa di più si sposta meno.
+func wind_accel() -> float:
+	var w: float = weather.get("wind", 0.0)
+	var gu: float = weather.get("gust", 0.0)
+	var raff := 0.6 * sin(wind_t * 1.3) + 0.4 * sin(wind_t * 3.7 + 1.0)
+	return (w + gu * raff) * float(weather.get("dir", 1)) / mass_k
+
+
+## Velocità minima per superare il canyon (si vola per 2·vz/g secondi).
+func canyon_min(j: int) -> float:
+	var len := 0.0
+	for run in track.jump_runs:
+		var a: int = run[0]
+		if posmod(j - a, track.n) < 200 or posmod(a - j, track.n) < 200:
+			len = track.dist_px(a, posmod(run[1] - a, track.n) + 2)
+	# in volo per 2·(0.6·v + spinta)/g secondi a 0.8·v: serve 0.8·v·tempo >= lunghezza
+	var a2 := 1.6 * CANYON_LIFT
+	var b2 := 1.6 * CANYON_KICK
+	var c2 := -maxf(len, 1.0) * AIR_G
+	return (-b2 + sqrt(b2 * b2 - 4.0 * a2 * c2)) / (2.0 * a2) * 1.03
+
+
+## Atterraggio troppo duro: velocità verso il basso massima.
+func land_limit() -> float:
+	return jump_limit()
+
+
+func _take_off(h: float, vz: float) -> void:
+	airborne = true
+	air_h = h
+	air_vz = vz
+	air_lat = 0.0
+	air_lat_v = 0.0
+	air_steers = 0
+	lane_change_start = -1.0
+	lane = lane_int()
+	events["air"] = int(events.get("air", 0)) + 1
+
+
+## Decollo, volo e atterraggio. Restituisce true se la macchina è uscita.
+func _air_step(i: int, dt: float, boost: bool) -> bool:
+	var n := track.n
+	wind_t += dt
+	if not airborne:
+		var crossed := posmod(i - _last_i, n)
+		if crossed < 40 and hop <= 0.0 and sw_start < 0.0:
+			for m in range(1, crossed + 1):
+				var j := posmod(_last_i + m, n)
+				var lp := track.lip[j]
+				var base := float(track.hgt[j]) + (Track.DECK_H if on_high else 0.0)
+				if lp == 1 and not on_high:
+					var vz := (v - KICK_V0) * KICK_LIFT
+					if vz > 40.0:
+						_take_off(base, vz)
+						break
+				elif lp == 2:
+					_take_off(base, v * CANYON_LIFT + CANYON_KICK)
+					v *= 0.8
+					break
+		# fine della pista in alto: si vola giù sulla strada
+		if on_high and track.deck[i] == 0:
+			on_high = false
+			_take_off(float(track.hgt[i]) + Track.DECK_H, 0.0)
+		return false
+	# in volo: il TURBO tenuto fa girare le ruote e la tiene su un po' di più
+	var g := AIR_G
+	if boost and battery > 0.02 and air_vz > -60.0:
+		g -= AIR_THRUST
+		battery = maxf(0.0, battery - dt * 0.015)
+	var was := air_h
+	air_vz -= g * dt
+	air_h += air_vz * dt
+	air_lat_v += wind_accel() * dt
+	air_lat += air_lat_v * dt
+	var ground := float(track.hgt[i])
+	# pista in alto: ci si atterra sopra, oppure si passa sotto, oppure si sbatte contro il bordo
+	if track.deck[i] == 1:
+		var top := ground + Track.DECK_H
+		var entering := track.deck[posmod(i - 2, n)] == 0
+		if air_h >= top - 3.0 and air_vz <= 0.0:
+			on_high = true
+			events["high"] = int(events.get("high", 0)) + 1
+			return _land()
+		if entering and air_h > top - 18.0 and air_h < top - 3.0:
+			var after := 0
+			for d in track.decks:
+				if posmod(i - int(d["start"]), n) < 40:
+					after = posmod(int(d["end"]) + 10, n)
+			_course_out("Hai sbattuto contro la pista in alto!", "out_deck", float(after))
+			return true
+	if track.zones[i] == Track.Zone.JUMP:
+		if air_h < ground - 60.0:
+			_course_out("Troppo piano: sei caduto nel canyon!", "out_canyon", _jump_end(i))
+			return true
+		return false
+	if air_h <= ground:
+		# arrivato basso dopo il canyon: sbatte contro il bordo
+		if track.zones[posmod(i - 3, n)] == Track.Zone.JUMP and was < ground - 12.0:
+			_course_out("Troppo piano: sei caduto nel canyon!", "out_canyon", _jump_end(i))
+			return true
+		return _land()
+	return false
+
+
+func _jump_end(i: int) -> float:
+	for run in track.jump_runs:
+		if posmod(i - int(run[0]), track.n) < posmod(int(run[1]) - int(run[0]), track.n) + 70:
+			return float(posmod(int(run[1]) + 8, track.n))
+	return -1.0
+
+
+## Velocità massima al bordo del canyon per non atterrare troppo duri (la rampa dopo attutisce).
+func canyon_max() -> float:
+	return (land_limit() * 0.8 / CANYON_SOFT - CANYON_KICK) / CANYON_LIFT
+
+
+func _land() -> bool:
+	var impact := -air_vz
+	if _jump_end(floori(idx)) >= 0.0:
+		impact *= CANYON_SOFT
+	var pos := track.lane_offset(lane, idx) + air_lat
+	airborne = false
+	air_lat = 0.0
+	air_lat_v = 0.0
+	air_vz = 0.0
+	if absf(pos) > Track.EDGE - 4.0:
+		_course_out("Il vento ti ha portato fuori pista!", "out_wind")
+		return true
+	var best := lane_int()
+	for L in 3:
+		if absf(track.lane_offset(float(L), idx) - pos) < absf(track.lane_offset(float(best), idx) - pos):
+			best = L
+	lane = float(best)
+	lane_target = best
+	if impact > land_limit():
+		_course_out("Atterraggio troppo duro!", "out_jump")
+		return true
+	if impact > land_limit() * 0.8:
+		wobble += 0.25 * wob_k
+	return false
 
 
 func _bump_msg(m: String) -> void:
@@ -527,7 +723,7 @@ func risk() -> float:
 		return maxf(r, clampf((v / jump_limit() - 0.85) / 0.25, 0.0, 1.0))
 	var i := floori(idx)
 	var react := v * delay
-	var look := int((v * v / (2.0 * BRAKE_DECEL) + react + 60.0) / Track.STEP)
+	var look := int((v * v / (2.0 * brake_decel) + react + 60.0) / Track.STEP)
 	var dist := -react
 	for k in range(0, look + 1):
 		var j := i + k
@@ -541,18 +737,18 @@ func risk() -> float:
 			var lim := sqrt(grip_k * rad) * curve_k(j) * (1.0 - 0.25 * minf(wobble, 1.0))
 			if _special("artiglio"):
 				lim *= 1.6
-			var reach := sqrt(lim * lim + 2.0 * BRAKE_DECEL * dd)
+			var reach := sqrt(lim * lim + 2.0 * brake_decel * dd)
 			r = maxf(r, clampf((v / reach - 0.85) / 0.25, 0.0, 1.0))
 		if track.zone_at(j) == Track.Zone.JUMP:
-			var sv := jump_limit()
-			var reach_j := sqrt(sv * sv + 2.0 * BRAKE_DECEL * dd)
+			var sv := canyon_max()
+			var reach_j := sqrt(sv * sv + 2.0 * brake_decel * dd)
 			r = maxf(r, clampf((v / reach_j - 0.85) / 0.25, 0.0, 1.0))
 			break
 	var ft := track.next_feature(i, 140)
 	if not ft.is_empty() and ft["type"] == Track.Zone.BRIDGE:
 		var dd := maxf(track.dist_px(i, ft["dist"], lane) - react, 0.0)
 		var vmax_in := entry_for(bridge_hi(), ft["climb"])
-		var reach_b := sqrt(vmax_in * vmax_in + 2.0 * BRAKE_DECEL * dd)
+		var reach_b := sqrt(vmax_in * vmax_in + 2.0 * brake_decel * dd)
 		r = maxf(r, clampf((v / reach_b - 0.85) / 0.25, 0.0, 1.0))
 	return r
 
@@ -659,8 +855,8 @@ func _in_slipstream(cars: Array) -> bool:
 func _course_out(msg: String, ev: String, respawn := -1.0) -> void:
 	state = State.OUT
 	out_count += 1
-	out_total = 1.0
 	out_timer = out_penalty
+	out_total = out_penalty
 	last_msg = msg
 	events[ev] = int(events.get(ev, 0)) + 1
 	var i := floori(idx) % track.n
@@ -675,20 +871,50 @@ func _course_out(msg: String, ev: String, respawn := -1.0) -> void:
 	slip = 0.0
 	wobble = 0.0
 	airborne = false
+	on_high = false
+	air_lat = 0.0
+	air_lat_v = 0.0
+	air_vz = 0.0
 	lane_change_start = -1.0
 	lane = lane_int()
 	sw_start = -1.0
 	sw_h = 0.0
 
 
+## Varco sbagliato (troppo presto o troppo tardi): la macchina sbatte contro lo spigolo del muro,
+## torna un po' indietro nella sua corsia e per mezzo secondo è trasparente.
+func _gap_crash(early: bool) -> void:
+	var back := float(posmod(floori(idx) - 22, track.n))
+	_course_out("Troppo presto per il varco!" if early else "Troppo tardi: il varco era finito!", "out_gap")
+	out_timer = 0.6
+	out_total = 0.6
+	out_dist = 22.0
+	out_respawn = back
+	ghost_t = 0.0
+
+
 ## Rientra in pista dopo un'uscita, in un posto libero (o aspetta un attimo).
 func _respawn(cars: Array) -> void:
+	var gap_back := out_dist < 100.0
 	if out_respawn >= 0.0:
 		var old := idx
 		idx = out_respawn
-		if idx < old:
+		var d := fposmod(idx - old + track.n * 0.5, track.n) - track.n * 0.5
+		if d > 0.0 and idx < old:
 			lap += 1
+		elif d < 0.0 and idx > old:
+			lap -= 1
 		out_respawn = -1.0
+	if gap_back:
+		# dopo lo schianto nel varco si rientra subito, trasparenti: nessuno da evitare
+		out_dist = 150.0
+		_last_i = floori(idx) % track.n
+		state = State.RUN
+		v = minf(v, 120.0)
+		slip = 0.0
+		airborne = false
+		ghost_t = 0.5
+		return
 	_last_i = floori(idx) % track.n
 	var order := [lane_int(), 1, 0, 2]
 	for L in order:
@@ -718,6 +944,9 @@ func think(now: float, cars: Array) -> void:
 	if state != State.RUN:
 		push_input(now, false, false)
 		return
+	if airborne:
+		_think_air(now)
+		return
 	jitter_t -= 1.0 / 60.0
 	if jitter_t <= 0.0:
 		jitter_t = 0.8
@@ -725,8 +954,9 @@ func think(now: float, cars: Array) -> void:
 	var margin: float = {"aggressivo": 0.97, "prudente": 0.86, "tecnico": 0.94}[personality] + jitter
 	var i := floori(idx)
 	var reaction := v * (delay + 0.05)
-	var look := int((v * v / (2.0 * BRAKE_DECEL) + reaction + 80.0) / Track.STEP)
+	var look := int((v * v / (2.0 * brake_decel) + reaction + 80.0) / Track.STEP)
 	var want_brake := false
+	var canyon_need := false
 	var curve_soon := false
 	var dist := -reaction
 	var v_eff := maxf(v + accel_now * (delay + 0.05), 0.0)   # velocità quando il comando arriva
@@ -742,21 +972,23 @@ func think(now: float, cars: Array) -> void:
 				lim *= 1.5
 			if v > lim * 0.92 or (lim < vmax * CRUISE * 1.1 and k < 40):
 				curve_soon = true
-			if v_eff > lim and (v_eff * v_eff - lim * lim) / (2.0 * BRAKE_DECEL) >= dist:
+			if v_eff > lim and (v_eff * v_eff - lim * lim) / (2.0 * brake_decel) >= dist:
 				want_brake = true
 				break
 		if track.crest[posmod(j, track.n)] == 3:
 			var bv := bump_limit() * margin
 			if v > bv * 0.95:
 				curve_soon = true
-			if v > bv and (v * v - bv * bv) / (2.0 * BRAKE_DECEL) >= dist:
+			if v > bv and (v * v - bv * bv) / (2.0 * brake_decel) >= dist:
 				want_brake = true
 		if track.zone_at(j) == Track.Zone.JUMP and not airborne:
-			var sv := jump_limit() * margin
+			var sv := canyon_max() * margin
 			if v > sv * 0.95:
 				curve_soon = true  # niente spinta prima di un salto preso troppo forte
-			if v > sv and (v * v - sv * sv) / (2.0 * BRAKE_DECEL) >= dist:
+			if v > sv and (v * v - sv * sv) / (2.0 * brake_decel) >= dist:
 				want_brake = true
+			if v < canyon_min(j) * 1.08:
+				canyon_need = true
 			break
 	# In curva ora e oltre il limite: frena
 	var r_now := track.radius_at(lane, i)
@@ -770,7 +1002,7 @@ func think(now: float, cars: Array) -> void:
 	if vb > sqrt(grip_k * r_now) * curve_k(i) * _ice_care(i) * margin * 0.85 or lim_now < vmax * CRUISE * 1.1:
 		curve_soon = true
 	# Ponti e giri della morte: né troppo piano né troppo forte
-	var need_speed := false
+	var need_speed := canyon_need
 	var ft := track.next_feature(i, 150)
 	if not ft.is_empty():
 		var climb: float = ft["climb"]
@@ -778,7 +1010,7 @@ func think(now: float, cars: Array) -> void:
 		if ft["type"] == Track.Zone.BRIDGE:
 			var v_in_max := entry_for(bridge_hi() * (margin - 0.06), climb)
 			var v_in_min := entry_for(bridge_lo() * 1.2, climb)
-			if v > v_in_max and (v * v - v_in_max * v_in_max) / (2.0 * BRAKE_DECEL) >= dd:
+			if v > v_in_max and (v * v - v_in_max * v_in_max) / (2.0 * brake_decel) >= dd:
 				want_brake = true
 			if v < v_in_min:
 				need_speed = true
@@ -815,6 +1047,8 @@ func think(now: float, cars: Array) -> void:
 			if not _lane_busy(lane_int() + dir, cars):
 				request_lane(dir)
 
+	_think_gap(i, cars)
+
 	# Mossa speciale
 	if gauge >= 1.0:
 		var use := false
@@ -830,6 +1064,69 @@ func think(now: float, cars: Array) -> void:
 		if use:
 			use_special()
 
+
+
+## In volo: TURBO tenuto per arrivare alla pista in alto (i prudenti no) e scorrimenti contro il vento.
+func _think_air(now: float) -> void:
+	brain_steer_cd -= 1.0 / 60.0
+	var i := floori(idx)
+	var deck_ahead := false
+	for k in range(0, 70, 5):
+		if track.deck[posmod(i + k, track.n)] == 1:
+			deck_ahead = true
+	var want_deck := deck_ahead and not on_high and personality != "prudente"
+	push_input(now, want_deck and air_vz > -60.0, false)
+	var ground := float(track.hgt[posmod(i, track.n)])
+	var dh := maxf(air_h - ground, 0.0)
+	var t := (air_vz + sqrt(maxf(0.0, air_vz * air_vz + 2.0 * AIR_G * dh))) / AIR_G
+	var pred := track.lane_offset(lane, idx) + air_lat + air_lat_v * t + 0.5 * wind_accel() * t * t
+	var safe := Track.EDGE - 16.0
+	if brain_steer_cd <= 0.0 and absf(pred) > safe:
+		request_lane(-signi(roundi(pred)))
+		brain_steer_cd = 0.35 if personality == "aggressivo" else 0.2
+
+
+## Varchi: si usano per superare chi va piano davanti o per andare nella corsia voluta.
+## Ogni tanto si sbaglia il momento (gli aggressivi più spesso) e si sbatte.
+var brain_gap_roll := -1
+
+func _think_gap(i: int, cars: Array) -> void:
+	if lane_change_start >= 0.0 or wobble > 0.3 or sw_start >= 0.0 or hop > 0.0:
+		return
+	for dir in [-1, 1]:
+		var g := track.gap_near(i, lane_int(), dir)
+		if g.is_empty():
+			continue
+		var key: int = lap * 100000 + int(g["start"]) * 2 + (1 if dir > 0 else 0)
+		if brain_gap_done == key:
+			continue
+		if brain_want != lane_int() + dir and not _blocked(cars):
+			continue
+		var into: int = g["into"]
+		if into >= -12 and into < -4 and brain_gap_roll != key:
+			brain_gap_roll = key
+			var miss: float = {"aggressivo": 0.2, "prudente": 0.07}.get(personality, 0.05)
+			if not is_player and randf() < miss:
+				brain_gap_done = key
+				request_lane(dir)
+				return
+		elif into >= 1 and into <= 8:
+			brain_gap_done = key
+			if not _lane_busy(lane_int() + dir, cars):
+				request_lane(dir)
+			return
+
+
+## Vero se davanti, nella stessa corsia, c'è una macchina più lenta.
+func _blocked(cars: Array) -> bool:
+	for c in cars:
+		if c == self or c.state == State.OUT or c.ghost_t > 0.0:
+			continue
+		if absf(c.lateral() - lateral()) < CAR_W:
+			var gap: float = fposmod(c.progress() - progress() + track.n * 0.5, track.n) - track.n * 0.5
+			if gap > 8.0 and gap < 70.0 and c.v < v * 0.97:
+				return true
+	return false
 
 
 ## Corsia che un avversario vuole: prima di un bivio sceglie la strada (i più bravi quella migliore).
@@ -858,9 +1155,9 @@ func _wanted_lane(i: int) -> int:
 
 func update_visual() -> void:
 	if state == State.OUT:
-		var p := 1.0 - clampf(out_timer / out_penalty, 0.0, 1.0)
+		var p := 1.0 - clampf(out_timer / out_total, 0.0, 1.0)
 		var fly := minf(p * 2.5, 1.0)
-		position = out_from + out_dir * 150.0 * (1.0 - pow(1.0 - fly, 2.0))
+		position = out_from + out_dir * out_dist * (1.0 - pow(1.0 - fly, 2.0))
 		rotation += 0.35
 	else:
 		position = track.pos_at(lane, idx)
