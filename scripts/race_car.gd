@@ -8,7 +8,7 @@ enum State { RUN, OUT, FINISHED, BROKEN }
 
 const BRAKE_DECEL := 750.0
 const COAST_DECEL := 140.0
-const CRUISE := 0.6         # senza SPINTA il motore va al minimo: la macchina scende a questa frazione della velocità
+const CRUISE := 0.6         # senza TURBO il motore va al minimo: la macchina scende a questa frazione della velocità
 const SAND_K := 0.7          # sulla sabbia la macchina va più piano
 const ARROWS_K := 1.3        # sulle frecce turbo va più forte
 const ICE_K := 0.6           # sul ghiaccio le curve tengono molto meno
@@ -790,7 +790,7 @@ func think(now: float, cars: Array) -> void:
 			if v < v_in_min * 1.05:
 				need_speed = true
 			want_brake = false
-	# la SPINTA è l'acceleratore: si lascia solo per frenare, prima delle curve o per risparmiare batteria
+	# il TURBO è l'acceleratore: si lascia solo per frenare, prima delle curve o per risparmiare batteria
 	var reserve: float = {"aggressivo": 0.0, "prudente": 0.25, "tecnico": 0.12}[personality]
 	var boost := not want_brake and not curve_soon and not airborne
 	if battery < reserve and v > vmax * 0.9:

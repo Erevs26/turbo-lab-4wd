@@ -273,7 +273,7 @@ static func debrief(car, place: int, total: int) -> String:
 	if int(ev.get("out_jump", 0)) > 0:
 		lines.append("Atterraggi sbagliati: %d. Rallenta prima dei salti o monta gli smorzatori." % int(ev["out_jump"]))
 	if int(ev.get("out_loop", 0)) > 0:
-		lines.append("Sei caduto nel giro della morte: arrivaci con la SPINTA, senza frenare. Un motore con più giri aiuta.")
+		lines.append("Sei caduto nel giro della morte: arrivaci col TURBO, senza frenare. Un motore con più giri aiuta.")
 	if int(ev.get("out_bridge_slow", 0)) + int(ev.get("out_slow", 0)) > 0:
 		lines.append("Sul ponte eri troppo piano: non frenare in salita.")
 	if int(ev.get("out_bridge_fast", 0)) > 0:
@@ -283,7 +283,7 @@ static func debrief(car, place: int, total: int) -> String:
 	elif int(ev.get("wall", 0)) >= 2:
 		lines.append("Hai sbattuto contro il muro %d volte: si cambia corsia solo nella zona arancione senza muri." % int(ev["wall"]))
 	if int(ev.get("bump", 0)) >= 2:
-		lines.append("Sui dossi andavi troppo forte e la macchina saltellava: lascia la SPINTA prima dei dossi, o monta gli smorzatori.")
+		lines.append("Sui dossi andavi troppo forte e la macchina saltellava: lascia il TURBO prima dei dossi, o monta gli smorzatori.")
 	if int(ev.get("crash", 0)) > 0:
 		lines.append("Scontro all'incrocio: quando vedi il cartello, guarda se arriva qualcuno e frena.")
 	if car.battery < 0.12 and car.finish_time > 0.0:

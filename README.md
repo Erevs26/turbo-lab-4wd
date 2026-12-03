@@ -33,11 +33,11 @@ Per cambiare schermata si usa `Game.go(percorso)`: la dissolvenza copre il caric
 
 | Azione | Telefono | Tastiera |
 | --- | --- | --- |
-| Spinta | SPINTA | D o freccia destra |
-| Frena | FRENA | A o freccia sinistra |
+| Turbo (acceleratore) | TURBO (frecce) | D o freccia destra |
+| Frena | FRENO (disco) | A o freccia sinistra |
 | Cambio corsia | CORSIA (vicino alla zona di cambio) | Q / E |
-| Tifo, carica la mossa | TIFO! | Spazio |
-| Mossa speciale | MOSSA | Invio |
+| Tifo, carica la mossa | CARICA (megafono) | Spazio |
+| Mossa speciale | simbolo dello stile, si accende quando è carica | Invio |
 
 ## Struttura
 
@@ -49,11 +49,11 @@ Per cambiare schermata si usa `Game.go(percorso)`: la dissolvenza copre il caric
 - `scripts/mechanic.gd`: Mastro Volt, il meccanico: consigli sui pezzi che non vanno d'accordo e commento dopo la gara
 - `scripts/mech_buddy.gd`: Mastro Volt a figura intera, disegnato e animato, con il fumetto
 - `scripts/part_info.gd`: spiegazioni semplici dei pezzi (pallini da 1 a 5)
-- `scripts/sfx.gd`: suoni sintetizzati al volo (clic, avvitatore, ronzio del motore sul rullo; in gara il motore che sale con la velocità e urla con la SPINTA, e lo stridio dei freni)
+- `scripts/sfx.gd`: suoni sintetizzati al volo (clic, avvitatore, ronzio del motore sul rullo; in gara il motore che sale con la velocità e urla col TURBO, e lo stridio dei freni)
 - `tools/buddy_preview.gd`: anteprima delle pose di Mastro Volt
 - `scripts/mesh_kit.gd`, `scripts/part_models.gd`: modelli 3D generati dal codice
 - `scripts/body_shape.gd`: carrozzerie a guscio con parafanghi e passaruota
-- `scripts/track.gd`, `scripts/race_car.gd`, `scripts/race.gd`: gara (simulazione). Senza SPINTA la macchina rallenta fino alla velocità di crociera; sulla pista ci sono smistatori (la corsia di un lato passa sopra le altre), bivi (una corsia fa un'altra strada per circa 3 secondi), ghiaccio, sabbia, frecce turbo, dossi e parabolica
+- `scripts/track.gd`, `scripts/race_car.gd`, `scripts/race.gd`: gara (simulazione). Senza TURBO la macchina rallenta fino alla velocità di crociera; sulla pista ci sono smistatori (la corsia di un lato passa sopra le altre), bivi (una corsia fa un'altra strada per circa 3 secondi), ghiaccio, sabbia, frecce turbo, dossi e parabolica
 - `scripts/race_view3d.gd`: pista 3D, ambiente all'aperto e telecamera da dietro
 - `scripts/bench_scene.gd`: banco da lavoro 3D dell'officina
 - `scripts/tracks.gd`: le 5 piste (tracciati e ambientazioni); ognuna ha 2-3 cose che solo lei ha
@@ -63,6 +63,7 @@ Per cambiare schermata si usa `Game.go(percorso)`: la dissolvenza copre il caric
 - `scripts/garage_props.gd`: pianta del garage in scala reale, pavimento e pareti (shader) e posizione delle attrezzature
 - `scripts/look.gd`: finiture della vernice, adesivi della livrea (disegni SVG proiettati sulla scocca) e ritocchi della luce
 - `scripts/car_fx.gd`: animazioni della macchina (ruote che girano, assetto molleggiato, fiamme del turbo, fumo delle gomme, luci di stop)
+- `scripts/race_hud.gd`: pulsanti con simboli, cruscotto in km/h, giri e mappa della gara (con bivi e smistatori)
 - `scripts/track_select.gd`: scelta della pista o pista a sorpresa
 - `scripts/music.gd` e `audio/race_music.wav`: musica della gara (generata da `tools/make_music.gd`)
 - `tools/check_tracks.gd`: controlla ogni pista (si chiude, è lunga abbastanza, incroci, ponti, gallerie e giri della morte al posto giusto); con `-- --png=cartella` disegna le piste

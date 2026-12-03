@@ -15,7 +15,7 @@ var _phase2 := 0.0
 var motor_speed := 0.0      # 0..1
 var motor_on := false
 var motor_rough := 0.0      # 0..1 rumore di guasto
-var motor_boost := 0.0      # 0..1 SPINTA premuta: il motore urla di più
+var motor_boost := 0.0      # 0..1 TURBO premuto: il motore urla di più
 var brake := 0.0            # 0..1 freni tirati: stridio
 var _boost_s := 0.0
 var _brake_s := 0.0
@@ -88,7 +88,7 @@ func _process(_d: float) -> void:
 		var sq := 1.0 if _phase2 < 0.5 else -1.0
 		var v := saw * 0.45 + sq * 0.15 + randf_range(-1.0, 1.0) * (0.05 + motor_rough * 0.35)
 		v *= 0.35 + motor_speed * 0.4 + _boost_s * 0.25
-		# con la SPINTA si sente anche il fischio degli ingranaggi
+		# col TURBO si sente anche il fischio degli ingranaggi
 		_phase3 = fmod(_phase3 + f * 3.0 / RATE, 1.0)
 		v += sin(_phase3 * TAU) * 0.18 * _boost_s * (0.4 + motor_speed)
 		# freni: stridio acuto che vibra, più un fruscio
