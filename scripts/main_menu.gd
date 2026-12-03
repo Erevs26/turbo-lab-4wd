@@ -478,7 +478,9 @@ void fragment() {
 	var shop := MenuBlock.new()
 	shop.setup("NEGOZIO", "Livree, cromature, skin delle piste e sfide", Color("e0457b"), "shop", func(): Game.go("res://scenes/shop.tscn"))
 	shop.badge = Challenges.ready_count()
-	shop.custom_minimum_size = Vector2(558, 104)
+	# largo come le due colonne dei cubotti sopra, non tutto lo schermo
+	shop.custom_minimum_size = Vector2(558, 140)
+	shop.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	shop.appear_delay = 0.15 + defs.size() * 0.09
 	col.add_child(shop)
 	blocks.append(shop)
