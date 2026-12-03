@@ -73,28 +73,28 @@ static func _pick(pool: Array, key: int, n: int) -> Array:
 ## Rinnova i contatori se è cambiato il giorno o la settimana.
 static func refresh() -> void:
 	var dk := day_key()
-	if int(Game.daily.get("key", -1)) != dk:
-		Game.daily = {"key": dk, "prog": {}, "claimed": []}
+	if int(_game().daily.get("key", -1)) != dk:
+		_game().daily = {"key": dk, "prog": {}, "claimed": []}
 	var wk := week_key()
-	if int(Game.weekly.get("key", -1)) != wk:
-		Game.weekly = {"key": wk, "prog": {}, "claimed": []}
+	if int(_game().weekly.get("key", -1)) != wk:
+		_game().weekly = {"key": wk, "prog": {}, "claimed": []}
 
 
 static func daily_list() -> Array:
 	refresh()
-	return _pick(DAILY_POOL, int(Game.daily["key"]), 3)
+	return _pick(DAILY_POOL, int(_game().daily["key"]), 3)
 
 
 static func weekly_list() -> Array:
 	refresh()
-	return _pick(WEEKLY_POOL, int(Game.weekly["key"]), 3)
+	return _pick(WEEKLY_POOL, int(_game().weekly["key"]), 3)
 
 
 ## Un evento di gara: fa avanzare sfide e statistiche.
 static func count(ev: String, n := 1) -> void:
 	refresh()
-	Game.stats[ev] = int(Game.stats.get(ev, 0)) + n
-	for box in [Game.daily, Game.weekly]:
+	_game().stats[ev] = int(_game().stats.get(ev, 0)) + n
+	for box in [_game().daily, _game().weekly]:
 		var prog: Dictionary = box["prog"]
 		prog[ev] = int(prog.get(ev, 0)) + n
 
@@ -102,20 +102,20 @@ static func count(ev: String, n := 1) -> void:
 ## [fatto, totale, riscosso] di una sfida o di un obiettivo.
 static func state(c: Dictionary, weekly := false) -> Array:
 	if c.has("ev"):
-		var box: Dictionary = Game.weekly if weekly else Game.daily
+		var box: Dictionary = _game().weekly if weekly else _game().daily
 		var have := int((box["prog"] as Dictionary).get(c["ev"], 0))
 		return [mini(have, int(c["n"])), int(c["n"]), (box["claimed"] as Array).has(c["id"])]
 	var v := 0
 	match str(c["stat"]):
 		"level":
-			v = Game.level_num()
+			v = _game().level_num()
 		"tier":
-			v = Game.tier
+			v = _game().tier
 		"story_done":
-			v = Game.story_done
+			v = _game().story_done
 		_:
-			v = int(Game.stats.get(c["stat"], 0))
-	return [mini(v, int(c["n"])), int(c["n"]), Game.ach_claimed.has(c["id"])]
+			v = int(_game().stats.get(c["stat"], 0))
+	return [mini(v, int(c["n"])), int(c["n"]), _game().ach_claimed.has(c["id"])]
 
 
 ## Riscuote i crediti di una sfida completata. Restituisce i crediti dati (0 se non si può).
@@ -124,11 +124,11 @@ static func claim(c: Dictionary, weekly := false) -> int:
 	if st[2] or st[0] < st[1]:
 		return 0
 	if c.has("ev"):
-		var box: Dictionary = Game.weekly if weekly else Game.daily
+		var box: Dictionary = _game().weekly if weekly else _game().daily
 		(box["claimed"] as Array).append(c["id"])
 	else:
-		Game.ach_claimed.append(c["id"])
-	Game.add_credits(int(c["reward"]))
+		_game().ach_claimed.append(c["id"])
+	_game().add_credits(int(c["reward"]))
 	return int(c["reward"])
 
 
@@ -148,3 +148,8 @@ static func ready_count() -> int:
 		if s[0] >= s[1] and not s[2]:
 			n += 1
 	return n
+
+
+## Il nodo Game (cercato a mano: nei test automatici senza scena il nome Game non esiste).
+static func _game() -> Node:
+	return (Engine.get_main_loop() as SceneTree).root.get_node("Game")

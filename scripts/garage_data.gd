@@ -95,7 +95,7 @@ static func ensure(g: Dictionary) -> Dictionary:
 
 
 static func G() -> Dictionary:
-	return Game.garage
+	return _game().garage
 
 
 static func lv(id: String) -> int:
@@ -141,7 +141,7 @@ static func can_upgrade(id: String) -> String:
 		return "Prima migliora il Capannone"
 	if busy():
 		return "Il cantiere è già occupato"
-	if Game.credits < UP_COST[l + 1]:
+	if _game().credits < UP_COST[l + 1]:
 		return "Crediti insufficienti"
 	return ""
 
@@ -151,9 +151,9 @@ static func start_upgrade(id: String) -> String:
 	if why != "":
 		return why
 	var to := lv(id) + 1
-	Game.credits -= UP_COST[to]
+	_game().credits -= UP_COST[to]
 	G()["job"] = {"id": id, "to": to, "end": now() + UP_TIME[to], "dur": UP_TIME[to]}
-	Game.save_game()
+	_game().save_game()
 	return ""
 
 
@@ -165,7 +165,7 @@ static func tick() -> String:
 	var id := str(j["id"])
 	G()["lv"][id] = clampi(int(j.get("to", lv(id) + 1)), 1, MAX_LV)
 	G()["job"] = {}
-	Game.save_game()
+	_game().save_game()
 	return id
 
 
@@ -175,7 +175,7 @@ static func boosts(sec: int) -> int:
 
 static func add_boost(sec: int, n := 1) -> void:
 	G()["boosts"][str(sec)] = boosts(sec) + n
-	Game.save_game()
+	_game().save_game()
 
 
 ## Usa un boost sul lavoro in corso.
@@ -184,7 +184,7 @@ static func use_boost(sec: int) -> bool:
 		return false
 	G()["boosts"][str(sec)] = boosts(sec) - 1
 	G()["job"]["end"] = int(G()["job"]["end"]) - sec
-	Game.save_game()
+	_game().save_game()
 	return true
 
 
@@ -200,7 +200,7 @@ static func fmt_time(s: int) -> String:
 # ---------------------------------------------------------------- sblocchi
 
 static func paint_open() -> bool:
-	return Game.story_done >= PAINT_CHAPTER
+	return _game().story_done >= PAINT_CHAPTER
 
 
 static func slot_open(i: int) -> bool:
@@ -210,9 +210,9 @@ static func slot_open(i: int) -> bool:
 		0:
 			return true
 		1:
-			return Game.story_done >= SLOT2_CHAPTER
+			return _game().story_done >= SLOT2_CHAPTER
 		2:
-			if Game.tier >= SLOT3_TIER and not G()["slot3"]:
+			if _game().tier >= SLOT3_TIER and not G()["slot3"]:
 				G()["slot3"] = true
 			return G()["slot3"]
 		3:
@@ -234,11 +234,11 @@ static func slot_lock_text(i: int) -> String:
 static func buy_slot4() -> String:
 	if G()["slot4"]:
 		return "Ce l'hai già"
-	if Game.credits < SLOT4_PRICE:
+	if _game().credits < SLOT4_PRICE:
 		return "Crediti insufficienti"
-	Game.credits -= SLOT4_PRICE
+	_game().credits -= SLOT4_PRICE
 	G()["slot4"] = true
-	Game.save_game()
+	_game().save_game()
 	return ""
 
 
@@ -278,11 +278,11 @@ static func buy_part(id: String) -> String:
 	var rq := part_req(id)
 	if lv(rq[0]) < int(rq[1]):
 		return "Serve %s al livello %d" % [STATIONS[rq[0]]["name"], rq[1]]
-	if Game.credits < part_price(id):
+	if _game().credits < part_price(id):
 		return "Crediti insufficienti"
-	Game.credits -= part_price(id)
+	_game().credits -= part_price(id)
 	G()["parts"].append(id)
-	Game.save_game()
+	_game().save_game()
 	return ""
 
 
@@ -321,11 +321,11 @@ static func buy_decor(id: String) -> String:
 		return "Ce l'hai già"
 	if lv("struttura") < int(d["lv"]):
 		return "Serve il Capannone al livello %d" % d["lv"]
-	if Game.credits < int(d["price"]):
+	if _game().credits < int(d["price"]):
 		return "Crediti insufficienti"
-	Game.credits -= int(d["price"])
+	_game().credits -= int(d["price"])
 	G()["decor"].append(id)
-	Game.save_game()
+	_game().save_game()
 	return ""
 
 
@@ -335,10 +335,10 @@ static func skin_lock(id: String) -> String:
 	if G()["skins"].has(id) or s.has("price"):
 		return ""
 	if s.has("story"):
-		return "" if Game.story_done >= int(s["story"]) else ("Finisci la Storia" if int(s["story"]) >= 5 else "Finisci il capitolo %d della Storia" % s["story"])
+		return "" if _game().story_done >= int(s["story"]) else ("Finisci la Storia" if int(s["story"]) >= 5 else "Finisci il capitolo %d della Storia" % s["story"])
 	if s.has("stat"):
 		var st: Array = s["stat"]
-		return "" if int(Game.stats.get(st[0], 0)) >= int(st[1]) else str(st[2])
+		return "" if int(_game().stats.get(st[0], 0)) >= int(st[1]) else str(st[2])
 	return ""
 
 
@@ -358,12 +358,12 @@ static func pick_skin(id: String) -> String:
 		var s: Dictionary = SKINS[id]
 		if not s.has("price"):
 			return skin_lock(id)
-		if Game.credits < int(s["price"]):
+		if _game().credits < int(s["price"]):
 			return "Crediti insufficienti"
-		Game.credits -= int(s["price"])
+		_game().credits -= int(s["price"])
 		G()["skins"].append(id)
 	G()["skin"] = id
-	Game.save_game()
+	_game().save_game()
 	return ""
 
 
@@ -371,11 +371,11 @@ static func pick_skin(id: String) -> String:
 static func look() -> Dictionary:
 	var j := job()
 	var slots := []
-	for i in Game.SLOT_COUNT:
+	for i in _game().SLOT_COUNT:
 		slots.append(slot_open(i))
 	return {"lv": G()["lv"].duplicate(), "skin": G()["skin"], "decor": G()["decor"].duplicate(),
 		"sign": G()["sign"], "slots": slots, "work": str(j.get("id", "")), "paint_open": paint_open(),
-		"pc": Game.tut_step != "garage"}
+		"pc": _game().tut_step != "garage"}
 
 
 # ---------------------------------------------------------------- stato della macchina
@@ -406,3 +406,8 @@ static func status_text(b: Dictionary) -> String:
 		"bad":
 			return "Non può scendere in pista: da completare"
 	return "Posto vuoto"
+
+
+## Il nodo Game (cercato a mano: nei test automatici senza scena il nome Game non esiste).
+static func _game() -> Node:
+	return (Engine.get_main_loop() as SceneTree).root.get_node("Game")
