@@ -14,29 +14,30 @@ const CarFx = preload("res://scripts/car_fx.gd")
 const S := 0.03            # unità 3D per pixel della pista 2D (corsia 38 px = 114 mm)
 const WALL_H := 0.4
 const WALL_T := 0.045
-const UP_SLOPE := 0.22
-const BRIDGE_H := 0.9
 const RAMP_N := 6
-const RAMP_H := 0.35
 const BANK_DEG := 14.0
+const TUNNEL_H := 2.6
 
 var track: Track
-var hgt := PackedFloat32Array()
 var bank := PackedFloat32Array()
 var jump_runs: Array = []
 var car_nodes := {}
 var cam: Camera3D
 var cam_fwd := Vector3.FORWARD
+var cam_up := Vector3.UP
 var _cam_init := false
 var th: Dictionary = {}
 var car_fx := {}
+var aura := {}
 var _shake := 0.0
+var ext := Vector2(35, 30)   # mezza larghezza e mezza altezza della pista (unita 3D)
 
 
 func setup(p_track: Track, cars: Array, builds: Array, p_theme: Dictionary = {}) -> void:
 	track = p_track
 	th = p_theme if not p_theme.is_empty() else Tracks.THEMES["prato"]
-	_profile()
+	bank = track.bank
+	jump_runs = track.jump_runs
 	_environment()
 	_track_mesh()
 	_scenery()
@@ -55,93 +56,12 @@ func setup(p_track: Track, cars: Array, builds: Array, p_theme: Dictionary = {})
 	cam = Camera3D.new()
 	cam.fov = 62
 	cam.near = 0.05
-	cam.far = 400
+	cam.far = 600
 	add_child(cam)
 	cam.current = true
 
 
-# ---------------------------------------------------------------- profilo altimetrico e sopraelevazione
-
-func _profile() -> void:
-	var n := track.n
-	var step := track.length / n * S
-	hgt.resize(n)
-	bank.resize(n)
-	var h := 0.0
-	var raw := PackedFloat32Array()
-	raw.resize(n)
-	# salita e discesa: la discesa riporta a zero
-	var up_total := 0.0
-	var down_len := 0
-	for k in n:
-		if track.zones[k] == Track.Zone.UP:
-			up_total += UP_SLOPE * step
-		elif track.zones[k] == Track.Zone.DOWN:
-			down_len += 1
-	var down_slope := up_total / maxf(down_len * step, 0.001)
-	for k in n:
-		raw[k] = h
-		match track.zones[k]:
-			Track.Zone.UP:
-				h += UP_SLOPE * step
-			Track.Zone.DOWN:
-				h = maxf(0.0, h - down_slope * step)
-	# ponte del cambio corsia
-	for run in _runs(Track.Zone.CHANGER):
-		var a: int = run[0]
-		var b: int = run[1]
-		for k in range(a, b + 1):
-			var p := float(k - a) / maxf(b - a, 1)
-			raw[k] += BRIDGE_H * sin(PI * p)
-	# rampe del salto: sale prima, scende dopo
-	jump_runs = _runs(Track.Zone.JUMP)
-	for run in jump_runs:
-		for j in RAMP_N:
-			var f := float(j + 1) / RAMP_N
-			raw[(run[0] - RAMP_N + j + n) % n] += RAMP_H * f
-			raw[(run[1] + 1 + j) % n] += RAMP_H * 0.75 * (1.0 - float(j) / RAMP_N)
-	# smussa (tranne le rampe, che restano nette)
-	for k in n:
-		var acc := 0.0
-		for d in range(-3, 4):
-			acc += raw[(k + d + n) % n]
-		hgt[k] = acc / 7.0
-	for run in jump_runs:
-		for j in RAMP_N:
-			var a: int = (run[0] - RAMP_N + j + n) % n
-			var b: int = (run[1] + 1 + j) % n
-			hgt[a] = raw[a]
-			hgt[b] = raw[b]
-	# curve sopraelevate: il lato interno più basso
-	var rawb := PackedFloat32Array()
-	rawb.resize(n)
-	for k in n:
-		var r := track.radius_at(1.0, k)
-		var amt := clampf(240.0 / maxf(r, 1.0), 0.0, 1.0)
-		if track.zones[k] != Track.Zone.NONE:
-			amt = 0.0
-		rawb[k] = track.curv_sign[k] * deg_to_rad(BANK_DEG) * amt
-	for k in n:
-		var acc := 0.0
-		for d in range(-8, 9):
-			acc += rawb[(k + d + n) % n]
-		bank[k] = acc / 17.0
-
-
-func _runs(zone: int) -> Array:
-	var out := []
-	var n := track.n
-	var k := 0
-	while k < n:
-		if track.zones[k] == zone:
-			var s := k
-			while k < n and track.zones[k] == zone:
-				k += 1
-			out.append([s, k - 1])
-		else:
-			k += 1
-	return out
-
+# ---------------------------------------------------------------- punti della pista (il profilo 3D lo calcola track.gd)
 
 func _lerp_arr(arr: PackedFloat32Array, idx: float) -> float:
 	var n := track.n
@@ -152,22 +72,17 @@ func _lerp_arr(arr: PackedFloat32Array, idx: float) -> float:
 
 ## Punto della superficie: idx lungo la pista, o = spostamento laterale in pixel.
 func surface(idx: float, o: float) -> Vector3:
-	var n := track.n
-	var i := posmod(floori(idx), n)
-	var j := (i + 1) % n
-	var t := idx - floorf(idx)
-	var c := track.center[i].lerp(track.center[j], t)
-	var nr := track.normals[i].lerp(track.normals[j], t).normalized()
-	var p := c + nr * o
-	var b := _lerp_arr(bank, idx)
-	return Vector3(p.x * S, _lerp_arr(hgt, idx) + _lift(b) - o * S * sin(b), p.y * S)
+	return track.pos3_at(idx, o) * S
 
 
+## Punto della pista nel campione k: o = spostamento laterale (pixel), dy = sollevamento (unità 3D).
 func _pt(k: int, o: float, dy := 0.0) -> Vector3:
-	var n := track.n
-	var kk := posmod(k, n)
-	var p := track.center[kk] + track.normals[kk] * o
-	return Vector3(p.x * S, hgt[kk] + _lift(bank[kk]) - o * S * sin(bank[kk]) + dy, p.y * S)
+	var kk := posmod(k, track.n)
+	return (track.p3[kk] + track.r3[kk] * o) * S + track.u3[kk] * dy
+
+
+func _hy(k: int) -> float:
+	return track.p3[posmod(k, track.n)].y * S
 
 
 # ---------------------------------------------------------------- pista
@@ -180,22 +95,27 @@ func _track_mesh() -> void:
 	walls.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var base := SurfaceTool.new()
 	base.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var tun := SurfaceTool.new()
+	tun.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var glow := SurfaceTool.new()
+	glow.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var W: float = Track.LANE_W
-	var edge := W * 1.5 + 3.0
+	var edge := Track.EDGE
 	var asphalt := Color("3a3d42")
 	var in_jump := PackedByteArray()
 	in_jump.resize(n)
 	for k in n:
 		in_jump[k] = 1 if track.zones[k] == Track.Zone.JUMP else 0
 	var dist := 0.0
-	var step := track.length / n * S
+	var has_tunnel := false
 	for k in n:
 		var k1 := k + 1
 		var d0 := dist
-		dist += step
+		dist += track.seg_len(1.0, k) * S
 		if in_jump[k] == 1 or in_jump[k1 % n] == 1:
 			continue
 		var zone := track.zones[k]
+		var crossing := track.cross[k] == 1
 		var curve := absf(track.curv_sign[k]) > 0.0 and track.radius_at(1.0, k) < 2000.0
 		# fondo delle corsie: asfalto, con le linee bianche dipinte ai bordi
 		for L in 3:
@@ -211,6 +131,11 @@ func _track_mesh() -> void:
 			if zone == Track.Zone.CHANGER:
 				col = Color("5a5f66") if (k / 4) % 2 == 0 else Color("c8661a")
 				lines = 0.0
+			if crossing:
+				col = Color("e8c021") if (k / 2) % 2 == 0 else Color("2a2c30")
+				lines = 0.0
+			if zone == Track.Zone.LOOP and (k / 3) % 2 == 0:
+				col = Color("44474d")
 			if _is_ramp(k):
 				col = Color("f2c12e") if (k % 2) == 0 else Color("1d1d1d")
 				lines = 0.0
@@ -221,19 +146,26 @@ func _track_mesh() -> void:
 			var u1 := (o1 - lo) / W
 			_quad_uv(road, _pt(k, o0), _pt(k, o1), _pt(k1, o1), _pt(k1, o0),
 				[Vector2(u0, d0), Vector2(u1, d0), Vector2(u1, dist), Vector2(u0, dist)], col, lines)
-		# spessore del fondo
+		# spessore del fondo (più alto sui ponti e nel giro della morte)
+		var depth := 0.16 if (_hy(k) > 0.3 or zone == Track.Zone.LOOP) else 0.06
+		var side_col := Color("4a4f56") if depth < 0.1 else Color("c7ccd3")
 		for o in [-edge, edge]:
-			_quad(base, _pt(k, o), _pt(k1, o), _pt(k1, o, -0.06), _pt(k, o, -0.06), Color("4a4f56"))
-		_quad(base, _pt(k, -edge, -0.06), _pt(k, edge, -0.06), _pt(k1, edge, -0.06), _pt(k1, -edge, -0.06), Color("2c333b"))
-		# pareti: esterne sempre, interne tranne sul cambio corsia; in curva bianche e rosse
-		var wl := [-edge, edge]
-		if zone != Track.Zone.CHANGER:
-			wl += [-W * 0.5, W * 0.5]
+			_quad(base, _pt(k, o), _pt(k1, o), _pt(k1, o, -depth), _pt(k, o, -depth), side_col)
+		_quad(base, _pt(k, -edge, -depth), _pt(k, edge, -depth), _pt(k1, edge, -depth), _pt(k1, -edge, -depth), Color("2c333b") if depth < 0.1 else Color("8f99a5"))
+		# pareti: esterne sempre (tranne all'incrocio), interne tranne sul cambio corsia; in curva bianche e rosse
+		var wl := []
+		if not crossing:
+			wl = [-edge, edge]
+			if zone != Track.Zone.CHANGER:
+				wl += [-W * 0.5, W * 0.5]
 		for o in wl:
 			var wc := Color("f3f1ec")
-			if curve and absf(o) > edge * 0.9 and (k / 3) % 2 == 0:
+			if (curve or zone == Track.Zone.LOOP) and absf(o) > edge * 0.9 and (k / 3) % 2 == 0:
 				wc = Color("d52b2b")
 			_wall(walls, k, o, wc)
+		if track.tunnel[k] == 1:
+			has_tunnel = true
+			_tunnel_piece(tun, glow, k)
 	var rm := ShaderMaterial.new()
 	rm.shader = _asphalt_shader()
 	road.generate_normals()
@@ -254,13 +186,59 @@ func _track_mesh() -> void:
 	bm.cull_mode = BaseMaterial3D.CULL_DISABLED
 	base.generate_normals()
 	MK.mesh(self, base.commit(), Vector3.ZERO, bm)
-	# piloni sotto le parti rialzate
+	if has_tunnel:
+		var tm := StandardMaterial3D.new()
+		tm.vertex_color_use_as_albedo = true
+		tm.vertex_color_is_srgb = true
+		tm.roughness = 0.9
+		tm.cull_mode = BaseMaterial3D.CULL_DISABLED
+		tun.generate_normals()
+		MK.mesh(self, tun.commit(), Vector3.ZERO, tm)
+		var gm := StandardMaterial3D.new()
+		gm.albedo_color = Color("fff1c9")
+		gm.emission_enabled = true
+		gm.emission = Color("ffd98a")
+		gm.emission_energy_multiplier = 2.5
+		gm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		gm.cull_mode = BaseMaterial3D.CULL_DISABLED
+		MK.mesh(self, glow.commit(), Vector3.ZERO, gm)
+		_tunnel_portals()
+	# piloni sotto le parti rialzate (non dove sotto passa l'altra pista)
+	var low: Array[Vector2] = []
+	for k in range(0, n, 2):
+		if _hy(k) < 0.6:
+			low.append(Vector2(track.p3[k].x, track.p3[k].z) * S)
 	for k in range(0, n, 10):
-		if hgt[k] < 0.18 or in_jump[k] == 1:
+		if _hy(k) < 0.18 or in_jump[k] == 1 or track.zones[k] == Track.Zone.LOOP:
 			continue
 		for o in [-edge * 0.8, edge * 0.8]:
-			var top := _pt(k, o, -0.06)
-			MK.box(self, Vector3(0.12, maxf(top.y + 0.05, 0.05), 0.12), Vector3(top.x, (top.y - 0.05) * 0.5, top.z), Color("8a96a3"), 0.3)
+			var top := _pt(k, o, -0.16)
+			var tp := Vector2(top.x, top.z)
+			var blocked := false
+			if top.y > 1.2:
+				for q in low:
+					if q.distance_to(tp) < edge * S + 0.35:
+						blocked = true
+						break
+			if blocked:
+				continue
+			MK.box(self, Vector3(0.14, maxf(top.y + 0.05, 0.05), 0.14), Vector3(top.x, (top.y - 0.05) * 0.5, top.z), Color("8a96a3"), 0.3)
+	# sostegni del giro della morte: due torri ai lati della cima, unite da una trave
+	for ft in track.features:
+		if ft["type"] != Track.Zone.LOOP:
+			continue
+		var tk: int = ft["top"]
+		var top_y := _hy(tk) + 0.3
+		var ends := []
+		for sd in [-1.0, 1.0]:
+			var p := _pt(tk, sd * (edge + 16.0))
+			ends.append(p)
+			MK.box(self, Vector3(0.22, top_y, 0.22), Vector3(p.x, top_y * 0.5, p.z), Color("d8dde3"), 0.4)
+		var e0: Vector3 = ends[0]
+		var e1: Vector3 = ends[1]
+		var mid := (e0 + e1) * 0.5
+		var beam := MK.box(self, Vector3(0.18, 0.18, e0.distance_to(e1) + 0.22), Vector3(mid.x, top_y, mid.z), Color("ff8a1f"), 0.4)
+		beam.look_at(Vector3(e1.x, top_y, e1.z), Vector3.UP)
 	# bordo della buca del salto
 	for run in jump_runs:
 		var a := _pt(run[0], 0.0)
@@ -274,6 +252,64 @@ func _track_mesh() -> void:
 		pit.position = Vector3(mid.x, -0.035, mid.z)
 		pit.look_at_from_position(pit.position, Vector3(b.x, -0.035, b.z), Vector3.UP)
 		add_child(pit)
+
+
+## Un pezzo di galleria: pareti e tetto dentro (cemento) e fuori (roccia o prato), con una striscia di luce.
+func _tunnel_piece(st: SurfaceTool, glow: SurfaceTool, k: int) -> void:
+	var k1 := k + 1
+	var ow := Track.EDGE + 10.0
+	var thick := 0.35
+	var inner := Color("9a9890")
+	var outer: Color = th["hill"][0]
+	var ua := track.u3[posmod(k, track.n)]
+	var ub := track.u3[posmod(k1, track.n)]
+	var ra := track.r3[posmod(k, track.n)]
+	var rb := track.r3[posmod(k1, track.n)]
+	var l0 := _pt(k, -ow)
+	var r0 := _pt(k, ow)
+	var l1 := _pt(k1, -ow)
+	var r1 := _pt(k1, ow)
+	var lt0 := l0 + ua * TUNNEL_H
+	var rt0 := r0 + ua * TUNNEL_H
+	var lt1 := l1 + ub * TUNNEL_H
+	var rt1 := r1 + ub * TUNNEL_H
+	_quad(st, l0, l1, lt1, lt0, inner)
+	_quad(st, r0, r1, rt1, rt0, inner)
+	_quad(st, lt0, rt0, rt1, lt1, inner.darkened(0.2))
+	# guscio esterno
+	var dl0 := -ra * thick
+	var dl1 := -rb * thick
+	_quad(st, l0 + dl0, l1 + dl1, lt1 + dl1 + ub * thick, lt0 + dl0 + ua * thick, outer)
+	_quad(st, r0 - dl0, r1 - dl1, rt1 - dl1 + ub * thick, rt0 - dl0 + ua * thick, outer)
+	_quad(st, lt0 + dl0 + ua * thick, rt0 - dl0 + ua * thick, rt1 - dl1 + ub * thick, lt1 + dl1 + ub * thick, outer.lightened(0.08))
+	# striscia di luce sulle pareti
+	for sd in [-1.0, 1.0]:
+		var a := _pt(k, sd * (ow - 1.0), 1.75)
+		var b := _pt(k1, sd * (ow - 1.0), 1.75)
+		_quad(glow, a, b, b + ub * 0.09, a + ua * 0.09, Color.WHITE)
+
+
+func _tunnel_portals() -> void:
+	var n := track.n
+	var ow := Track.EDGE + 10.0
+	for k in n:
+		var a := track.tunnel[k] == 1
+		var b := track.tunnel[(k + 1) % n] == 1
+		if a == b:
+			continue
+		var kk := k + 1 if b else k
+		var c := _pt(kk, 0.0)
+		var f := track.t3[posmod(kk, n)]
+		var g := Node3D.new()
+		g.position = c
+		g.basis = Basis.looking_at(Vector3(f.x, 0, f.z).normalized(), Vector3.UP)
+		add_child(g)
+		var w := ow * S
+		var col := Color("d6d0c2")
+		for sd in [-1.0, 1.0]:
+			MK.box(g, Vector3(0.5, TUNNEL_H + 0.5, 0.5), Vector3(sd * (w + 0.25), (TUNNEL_H + 0.5) * 0.5, 0), col, 0.3)
+		MK.box(g, Vector3(w * 2.0 + 1.0, 0.55, 0.5), Vector3(0, TUNNEL_H + 0.27, 0), col, 0.3)
+		MK.box(g, Vector3(w * 2.0 + 1.0, 0.12, 0.56), Vector3(0, TUNNEL_H - 0.02, 0), Color("ffb020"), 0.3)
 
 
 func _asphalt_shader() -> Shader:
@@ -347,10 +383,11 @@ func _wall(st: SurfaceTool, k: int, o: float, col := Color("f4f1ea")) -> void:
 	var a1 := _pt(k, o + t)
 	var b0 := _pt(k1, o - t)
 	var b1 := _pt(k1, o + t)
-	var up := Vector3(0, WALL_H, 0)
-	_quad(st, a0, b0, b0 + up, a0 + up, col)
-	_quad(st, a1, b1, b1 + up, a1 + up, col.darkened(0.06))
-	_quad(st, a0 + up, b0 + up, b1 + up, a1 + up, col.lightened(0.05))
+	var ua := track.u3[posmod(k, track.n)] * WALL_H
+	var ub := track.u3[posmod(k1, track.n)] * WALL_H
+	_quad(st, a0, b0, b0 + ub, a0 + ua, col)
+	_quad(st, a1, b1, b1 + ub, a1 + ua, col.darkened(0.06))
+	_quad(st, a0 + ua, b0 + ub, b1 + ub, a1 + ua, col.lightened(0.05))
 
 
 func _quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, col: Color) -> void:
@@ -409,10 +446,11 @@ func _scenery() -> void:
 		mx = mx.max(p)
 	var c := (mn + mx) * 0.5 * S
 	var size := (mx - mn) * S + Vector2(60, 60)
+	ext = (mx - mn) * S * 0.5
 	# terreno a strisce con i colori dell'ambientazione
 	var grass := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
-	pm.size = Vector2(500, 500)
+	pm.size = Vector2(900, 900)
 	grass.mesh = pm
 	var sm := ShaderMaterial.new()
 	var sh := Shader.new()
@@ -465,10 +503,11 @@ void fragment() {
 	var city: bool = th["tree"] == "city"
 	var spots: Array[Vector3] = []
 	var tries := 0
-	var want := 45 if city else 70
+	var area_k := clampf((size.x * size.y) / 9000.0, 1.0, 4.0)
+	var want := int((45 if city else 70) * area_k)
 	var clear := 7.0 if city else 4.0
 	var spread := 0.6 if city else 0.45
-	while spots.size() < want and tries < 3000:
+	while spots.size() < want and tries < 6000:
 		tries += 1
 		var p := Vector2(rng.randf_range(c.x - size.x * spread, c.x + size.x * spread), rng.randf_range(c.y - size.y * spread, c.y + size.y * spread))
 		if th.get("sea", false) and p.y > c.y + size.y * 0.5 - 30.0 + 4.0:
@@ -547,70 +586,119 @@ func _car_height(c, base: float) -> float:
 			var p: float = float(posmod(floori(c.idx) - a, track.n)) + (c.idx - floorf(c.idx))
 			if p >= 0.0 and p <= len:
 				var f: float = p / len
-				var h0 := hgt[posmod(a - 1, track.n)]
-				var h1 := hgt[b % track.n]
-				return lerpf(h0, h1, f) + 4.0 * 0.55 * f * (1.0 - f)
+				return lerpf(_hy(a - 1), _hy(b), f) + 4.0 * 0.55 * f * (1.0 - f)
 	return base
 
 
 func update_view(cars: Array, player, delta: float) -> void:
 	for c in cars:
 		var holder: Node3D = car_nodes[c]
-		var o: float = track.lane_offset(c.lane)
+		var o: float = track.lane_offset(c.lane) + float(c.nudge) * 16.0
 		var p3 := surface(c.idx, o)
-		var ang: float = track.angle_at(c.idx)
-		var fwd := Vector3(cos(ang), 0, sin(ang))
-		var pitch := 0.0
-		var roll := _lerp_arr(bank, c.idx)
-		if c.state == 1:  # fuori pista: vola via e gira
+		var fwd := track.fwd_at(c.idx + 0.5)
+		var up := track.up_at(c.idx + 0.5)
+		var b: Basis
+		if c.state == 1:  # fuori pista: vola via, gira e cade a terra
 			var t: float = 1.0 - clampf(c.out_timer / c.out_penalty, 0.0, 1.0)
-			p3 = Vector3(c.position.x * S, p3.y + sin(minf(t * 2.5, 1.0) * PI) * 1.4, c.position.y * S)
-			ang = c.rotation
-			fwd = Vector3(cos(ang), 0, sin(ang))
-			roll = t * 9.0
+			var y0: float = c.out_y * S
+			var fall := clampf(t * 1.5, 0.0, 1.0)
+			var y := lerpf(y0, 0.0, fall * fall) + sin(minf(t * 2.5, 1.0) * PI) * (1.4 if y0 < 0.6 else 0.5)
+			p3 = Vector3(c.position.x * S, maxf(y, 0.0), c.position.y * S)
+			var ang: float = c.rotation
+			b = Basis.looking_at(Vector3(cos(ang), 0, sin(ang)), Vector3.UP) * Basis(Vector3.FORWARD, t * 9.0)
 			holder.visible = t < 0.7 or fmod(t * 20.0, 2.0) < 1.0
 		else:
 			holder.visible = true
-			p3.y = _car_height(c, p3.y)
-			var ahead := surface(c.idx + 2.0, o).y
-			var behind := surface(c.idx - 2.0, o).y
-			pitch = atan2(ahead - behind, 4.0 * track.length / track.n * S)
 			if c.airborne:
-				pitch *= 0.4
-		var b := Basis.looking_at(fwd, Vector3.UP)
-		b = b * Basis(Vector3.RIGHT, pitch) * Basis(Vector3.FORWARD, roll)
+				p3.y = _car_height(c, p3.y)
+				fwd = Vector3(fwd.x, fwd.y * 0.4, fwd.z).normalized()
+				up = Vector3.UP
+			p3 += up * float(c.hop) * S
+			b = Basis.looking_at(fwd, up)
 		holder.transform = Transform3D(b, p3)
 		_update_fx(c, holder, delta)
-	# telecamera da dietro, morbida
-	var o: float = track.lane_offset(player.lane)
-	var anchor := surface(player.idx, o)
+		_update_aura(c, holder, delta)
+	# telecamera da dietro, morbida; nel giro della morte si gira con la pista
+	var anchor: Vector3
+	var f: Vector3
+	var u: Vector3
 	if player.state != 1:
-		anchor.y = _car_height(player, anchor.y)
-	var ang: float = track.angle_at(player.idx + 3.0)
-	var f := Vector3(cos(ang), 0, sin(ang))
-	var k := 1.0 - exp(-5.0 * delta)
+		anchor = car_nodes[player].position - track.up_at(player.idx) * float(player.hop) * S * 0.6
+		f = track.fwd_at(player.idx + 3.0)
+		u = track.up_at(player.idx + 2.0)
+		if player.airborne:
+			f = Vector3(f.x, f.y * 0.4, f.z).normalized()
+			u = Vector3.UP
+	else:
+		anchor = car_nodes[player].position
+		f = Vector3(cam_fwd.x, 0, cam_fwd.z).normalized()
+		u = Vector3.UP
+	var pi := floori(player.idx)
+	var in_loop: bool = track.zone_at(pi) == Track.Zone.LOOP or track.zone_at(pi + 8) == Track.Zone.LOOP
+	var k := 1.0 - exp(-(9.0 if in_loop else 5.0) * delta)
 	if not _cam_init:
 		cam_fwd = f
+		cam_up = u
 	cam_fwd = cam_fwd.lerp(f, k).normalized()
-	var target := anchor - cam_fwd * 3.8 + Vector3(0, 1.7, 0)
+	cam_up = cam_up.lerp(u, k).normalized()
+	var target := anchor - cam_fwd * 3.8 + cam_up * 1.7
+	# la telecamera segue la pista dietro la macchina: così resta dentro le gallerie in curva
+	# e dentro il cerchio del giro della morte (in linea retta finirebbe fuori)
+	var near_loop := in_loop or track.zone_at(pi - 12) == Track.Zone.LOOP
+	if player.state != 1 and not player.airborne:
+		var bi: float = player.idx
+		var back := 0.0
+		var want := 105.0 if near_loop else 122.0
+		while back < want:
+			bi -= 1.0
+			back += track.seg_len(player.lane, floori(bi))
+		var lat: float = track.lane_offset(player.lane) * 0.6
+		target = surface(bi, lat) + track.up_at(bi) * (1.15 if near_loop else 1.6)
 	if not _cam_init:
 		cam.position = target
 		_cam_init = true
-	cam.position = cam.position.lerp(target, 1.0 - exp(-8.0 * delta))
-	# leggero tremolio quando la macchina slitta
-	var shake_amt: float = clampf(player.slip, 0.0, 1.0) * 0.06 if player.state == 0 else 0.0
+	cam.position = cam.position.lerp(target, 1.0 - exp(-(12.0 if in_loop else 8.0) * delta))
+	# leggero tremolio quando la macchina slitta o traballa
+	var shake_amt: float = clampf(maxf(player.slip, player.wobble), 0.0, 1.0) * 0.06 if player.state == 0 else 0.0
 	if player.state == 0 and player.boosting:
 		shake_amt += 0.012
 	_shake += delta * 40.0
 	var jig := Vector3(sin(_shake * 1.3), sin(_shake * 1.7), 0) * shake_amt
-	cam.look_at(anchor + cam_fwd * 2.2 + Vector3(0, 0.25, 0) + jig, Vector3.UP)
+	var look_pt := anchor + cam_fwd * 2.2 + cam_up * 0.25 + jig
+	if (look_pt - cam.position).cross(cam_up).length() > 0.001:
+		cam.look_at(look_pt, cam_up)
 	var boost: float = clampf(player.v / maxf(player.vmax, 1.0), 0.0, 1.5)
-	cam.fov = lerpf(cam.fov, 58.0 + boost * 10.0, k)
+	var fov_t := 58.0 + boost * 10.0 + (8.0 if player.special_t > 0.0 else 0.0)
+	cam.fov = lerpf(cam.fov, fov_t, k)
 
 
-## Nelle curve sopraelevate la pista si alza quanto basta perché il lato interno resti sopra il prato.
-func _lift(b: float) -> float:
-	return (Track.LANE_W * 1.5 + 3.0) * S * absf(sin(b))
+## Bagliore colorato intorno alla macchina durante la mossa speciale.
+func _update_aura(c, holder: Node3D, _delta: float) -> void:
+	var mi: MeshInstance3D = aura.get(c)
+	var on: bool = c.special_t > 0.0 and c.state == 0
+	if mi == null:
+		if not on:
+			return
+		mi = MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = 0.55
+		sm.height = 0.7
+		mi.mesh = sm
+		var m := StandardMaterial3D.new()
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mi.material_override = m
+		mi.position = Vector3(0, 0.18, 0)
+		holder.add_child(mi)
+		aura[c] = mi
+	mi.visible = on
+	if on:
+		var col: Color = c.special_color()
+		var pulse := 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.018)
+		(mi.material_override as StandardMaterial3D).albedo_color = Color(col, 0.18 + 0.14 * pulse)
+		mi.scale = Vector3.ONE * (1.0 + 0.12 * pulse)
 
 
 # ---------------------------------------------------------------- ambientazione: tribuna, cartelloni, bandiere, colline
@@ -810,9 +898,10 @@ func _tire_stacks(edge_u: float) -> void:
 func _bushes(center: Vector2, rng: RandomNumberGenerator) -> void:
 	var xfs: Array[Transform3D] = []
 	var tries := 0
-	while xfs.size() < 140 and tries < 3000:
+	var nb := int(140.0 * clampf(ext.x * ext.y / 1050.0, 1.0, 4.0))
+	while xfs.size() < nb and tries < 6000:
 		tries += 1
-		var p := center + Vector2(rng.randf_range(-35, 35), rng.randf_range(-30, 30))
+		var p := center + Vector2(rng.randf_range(-ext.x - 6.0, ext.x + 6.0), rng.randf_range(-ext.y - 6.0, ext.y + 6.0))
 		if not _free(p, 3.2):
 			continue
 		var s := rng.randf_range(0.4, 0.9)
@@ -836,7 +925,7 @@ func _hills(center: Vector2, rng: RandomNumberGenerator) -> void:
 	for i in 26:
 		var a := TAU * i / 26.0 + rng.randf_range(-0.1, 0.1)
 		var s := rng.randf_range(18, 34)
-		var p := center + Vector2(cos(a), sin(a)) * rng.randf_range(70, 110)
+		var p := center + Vector2(cos(a) * (ext.x + 30.0), sin(a) * (ext.y + 30.0)) * rng.randf_range(1.0, 1.5)
 		mm.multimesh.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(s, s * rng.randf_range(0.25, 0.45), s)), Vector3(p.x, -s * 0.1, p.y)))
 		mm.multimesh.set_instance_color(i, (th["hill"][0] as Color).lerp(th["hill"][1], rng.randf()))
 	# montagne lontane
@@ -848,7 +937,7 @@ func _hills(center: Vector2, rng: RandomNumberGenerator) -> void:
 	var mt := _multi(cone, Color.WHITE, 12)
 	for i in 12:
 		var a := TAU * i / 12.0 + 0.2
-		var p := center + Vector2(cos(a), sin(a)) * rng.randf_range(150, 190)
+		var p := center + Vector2(cos(a), sin(a)) * (ext.length() + rng.randf_range(90.0, 130.0))
 		var s := rng.randf_range(40, 70)
 		mt.multimesh.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(s, s * 0.7, s)), Vector3(p.x, s * 0.3, p.y)))
 		mt.multimesh.set_instance_color(i, (th["mount"][0] as Color).lerp(th["mount"][1], rng.randf()))
@@ -860,7 +949,7 @@ func _clouds(center: Vector2, rng: RandomNumberGenerator) -> void:
 		return
 	var xfs: Array[Transform3D] = []
 	for i in 14:
-		var c := center + Vector2(rng.randf_range(-120, 120), rng.randf_range(-120, 120))
+		var c := center + Vector2(rng.randf_range(-ext.x - 60.0, ext.x + 60.0), rng.randf_range(-ext.y - 60.0, ext.y + 60.0))
 		var y := rng.randf_range(28, 40)
 		for j in 4:
 			var s := rng.randf_range(4, 8)
@@ -1147,7 +1236,7 @@ func _stars(center: Vector2, rng: RandomNumberGenerator) -> void:
 	for i in 260:
 		var a := rng.randf() * TAU
 		var e := rng.randf_range(0.12, 1.3)
-		var r := 170.0
+		var r := 170.0 + ext.length()
 		var p := Vector3(center.x + cos(a) * cos(e) * r, sin(e) * r, center.y + sin(a) * cos(e) * r)
 		mm.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * rng.randf_range(0.5, 1.4)), p))
 	var mi := MultiMeshInstance3D.new()
