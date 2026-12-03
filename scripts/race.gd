@@ -14,9 +14,11 @@ const Modes = preload("res://scripts/modes.gd")
 const Sfx = preload("res://scripts/sfx.gd")
 const BOT_BONUS := 10.0   # punti in più alle statistiche degli avversari
 const Hud = preload("res://scripts/race_hud.gd")
+const UI = preload("res://scripts/ui_kit.gd")
+const Overlay = preload("res://scripts/tutorial_overlay.gd")
 
 const LAPS := 3
-const REWARDS := [300, 200, 120, 60]
+const REWARDS := [150, 75, 40, 0]   # crediti: si guadagnano vincendo (nel torneo si vincono trofei)
 
 var track: Track
 var cars: Array = []
@@ -35,6 +37,11 @@ var music: Node
 var risk_s := 0.0
 var fake_risk := -1.0  # solo per le foto di prova: -- --fake-risk=0.9
 var mode_msg := ""
+var xp_info := {}            # esperienza guadagnata (per la schermata finale)
+var records: Array = []      # record battuti in questa gara ("race", "lap")
+var laps := LAPS
+var tut_hold := false        # pista di prova: il via aspetta la spiegazione dei comandi
+const TUT_GIFT := 250        # crediti regalati alla fine della pista di prova
 
 # effetti a schermo: bordo giallo/rosso di pericolo e linee di velocità
 var fx_rect: ColorRect
@@ -73,6 +80,13 @@ func _ready() -> void:
 			fake_risk = float(a.substr(12))
 		if a.begins_with("--track="):
 			tid = a.substr(8)
+	if OS.get_cmdline_user_args().has("--tutorial"):     # prove
+		Game.mode = "tutorial"
+	if Game.mode == "tutorial":
+		# pista di prova: la più facile, 2 giri, avversari tranquilli
+		tid = "prato"
+		laps = 2
+		Game.mode_data = {"bot_bonus": -18.0}
 	if tid == "":
 		tid = Tracks.pick(Game.track_choice)
 	Game.race_track = tid
@@ -109,6 +123,8 @@ func _ready() -> void:
 	_build_hud()
 	get_viewport().size_changed.connect(_layout_hud)
 	_layout_hud()
+	if Game.mode == "tutorial" and not autoplay:
+		_start_tutorial()
 
 
 func _spawn_cars() -> void:
@@ -142,6 +158,9 @@ func _spawn_cars() -> void:
 			info = BL.compute(b, bot_circuit)
 			info = _stronger(info)
 			c.car_name = e["name"]
+			var opp: Array = Game.mode_data.get("opponents", []) if Game.mode == "ranked" else []
+			if k - 1 < opp.size():
+				c.car_name = str(opp[k - 1])
 			c.color = Color.html(e["color"])
 			c.personality = e["personality"]
 			c.use_brain = true
@@ -166,6 +185,10 @@ func _physics_process(delta: float) -> void:
 	if msg_timer <= 0.0 and phase == 1:
 		msg_label.text = ""
 	if phase == 0:
+		if tut_hold:
+			msg_label.text = ""
+			_update_view(delta)
+			return
 		countdown -= delta
 		var n := ceili(countdown)
 		msg_label.text = str(n) if n <= 3 and n > 0 else ""
@@ -201,7 +224,7 @@ func _physics_process(delta: float) -> void:
 					end_timer = 4.0
 			if not was_out and c.state == RaceCar.State.OUT:
 				_show_msg("FUORI PISTA!\n" + c.last_msg, 1.8)
-		if c.state != RaceCar.State.FINISHED and c.state != RaceCar.State.BROKEN and c.lap >= LAPS:
+		if c.state != RaceCar.State.FINISHED and c.state != RaceCar.State.BROKEN and c.lap >= laps:
 			c.state = RaceCar.State.FINISHED
 			c.finish_time = t
 			finish_order.append(c)
@@ -306,7 +329,7 @@ func _update_view(_delta: float) -> void:
 		lap_seen = player.lap
 	lap_box.place = rank.find(player) + 1
 	lap_box.total = cars.size()
-	lap_box.lap = clampi(player.lap, 0, LAPS)
+	lap_box.lap = clampi(player.lap, 0, laps)
 	lap_box.part = clampf(player.idx / track.n, 0.0, 1.0)
 	lap_box.time = t
 	lap_box.queue_redraw()
@@ -527,10 +550,18 @@ func _end_race() -> void:
 	phase = 2
 	var rank := _ranking()
 	var place := rank.find(player)
-	var reward: int = REWARDS[place]
+	var reward: int = 0 if Game.mode == "ranked" else REWARDS[place]
+	if Game.mode == "tutorial":
+		reward = TUT_GIFT
+		if Game.tut_step == "race":
+			Game.tut_step = "menu"
 	if not autoplay:
+		var race_mode := Game.mode
 		Game.add_credits(reward)
 		mode_msg = Modes.record(rank.map(func(c): return c.car_name), place + 1)
+		var full: bool = player.finish_time > 0.0 and Game.mode != "tutorial"
+		records = Game.record_times(Game.race_track, player.finish_time if full else -1.0, lap_box.best)
+		xp_info = Game.record_race(place + 1, race_mode)
 	if autoplay:
 		for k in rank.size():
 			var c = rank[k]
@@ -557,7 +588,6 @@ func _label(size: int) -> Label:
 func _build_hud() -> void:
 	hud = CanvasLayer.new()
 	add_child(hud)
-	var th := Game.get_theme()
 	fx_rect = ColorRect.new()
 	fx_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var fm := ShaderMaterial.new()
@@ -566,7 +596,7 @@ func _build_hud() -> void:
 	hud.add_child(fx_rect)
 	lap_box = Hud.LapBox.new()
 	lap_box.size = Vector2(250, 140)
-	lap_box.laps = LAPS
+	lap_box.laps = laps
 	dash = Hud.Dash.new()
 	dash.size = Vector2(460, 148)
 	dash.kmh_max = ceilf(top_kmh * 1.45 / 5.0) * 5.0
@@ -609,10 +639,8 @@ func _build_hud() -> void:
 	add_child(sfx)
 	sfx.start_motor()
 
-	var quit := Button.new()
-	quit.theme = th
-	quit.text = "◄ Esci"
-	quit.theme_type_variation = "CatButton"
+	var quit := UI.IconButton.new("home", 54)
+	quit.tooltip_text = "Esci al menu principale"
 	quit.name = "QuitButton"
 	quit.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))
 	hud.add_child(quit)
@@ -646,7 +674,7 @@ func _layout_hud() -> void:
 	btn_cheer.position = Vector2(250, vs.y - 78)
 	btn_boost.position = Vector2(vs.x - 108, vs.y - 104)
 	btn_special.position = Vector2(vs.x - 264, vs.y - 82)
-	weather_label.position = Vector2(14, 206)
+	weather_label.position = Vector2(14, 224)
 	sign_label.position = Vector2(330, vs.y - 96)   # tra i pulsanti, senza coprirli
 	sign_label.size = Vector2(vs.x - 660, 84)
 
@@ -672,10 +700,16 @@ func _show_results(rank: Array, reward: int) -> void:
 		if c == player:
 			row.add_theme_color_override("font_color", Color("ffd23f"))
 		v.add_child(row)
+	if not xp_info.is_empty():
+		var xb := XpLine.new()
+		xb.info = xp_info
+		xb.custom_minimum_size = Vector2(560, 52)
+		v.add_child(xb)
 	var rw := Label.new()
-	rw.text = "+%d crediti  (totale %d)" % [reward, Game.credits]
+	rw.text = ("Regalo di Mastro Volt: +%d crediti per il tuo garage!" % reward) if Game.mode == "tutorial" else ("+%d crediti  (totale %d)" % [reward, Game.credits]) if reward > 0 else ("Nel torneo si vincono trofei" if Game.mode == "ranked" else "Vinci o sali sul podio per guadagnare crediti")
+
 	rw.add_theme_color_override("font_color", Color("6ee07a"))
-	rw.add_theme_font_size_override("font_size", 26)
+	rw.add_theme_font_size_override("font_size", 26 if reward > 0 else 18)
 	rw.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(rw)
 	# commento di Mastro Volt
@@ -696,6 +730,18 @@ func _show_results(rank: Array, reward: int) -> void:
 	ml.add_theme_font_size_override("font_size", 18)
 	ml.add_theme_color_override("font_color", Color("cfe3ff"))
 	mh.add_child(ml)
+	if not records.is_empty():
+		var rec := Label.new()
+		var parts := []
+		if records.has("race"):
+			parts.append("gara %s" % fmt_time(player.finish_time))
+		if records.has("lap"):
+			parts.append("giro %s" % fmt_time(lap_box.best))
+		rec.text = "NUOVO RECORD SU %s!  %s" % [str(track_def.get("name", "")).to_upper(), "  ·  ".join(parts)]
+		rec.add_theme_font_size_override("font_size", 22)
+		rec.add_theme_color_override("font_color", Color("ff9f43"))
+		rec.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(rec)
 	if mode_msg != "":
 		var mm := Label.new()
 		mm.text = mode_msg
@@ -711,8 +757,12 @@ func _show_results(rank: Array, reward: int) -> void:
 	match Game.mode:
 		"story":
 			choices = [["GARAGE", "res://scenes/garage.tscn"], ["RIPROVA", "res://scenes/race.tscn"], ["STORIA ►", "res://scenes/story.tscn"]]
-		"cup":
-			choices = [["CLASSIFICA COPPA ►", "res://scenes/cup.tscn"]]
+		"ranked":
+			choices = [["GARAGE", "res://scenes/garage.tscn"], ["MENU", "res://scenes/main_menu.tscn"], ["TORNEO ►", "res://scenes/cup.tscn"]]
+		"tutorial":
+			choices = [["RIPROVA", "res://scenes/race.tscn"], ["CONTINUA ►", "res://scenes/main_menu.tscn"]]
+			if Game.tut_step == "menu":
+				choices = [["CONTINUA ►", "res://scenes/main_menu.tscn"]]
 	for pair in choices:
 		var b := Button.new()
 		b.text = pair[0]
@@ -801,5 +851,89 @@ func _stronger(info: Dictionary) -> Dictionary:
 	var out := info.duplicate(true)
 	var st: Dictionary = out["stats"]
 	for k in ["top", "accel", "grip", "stab", "react", "brake"]:
-		st[k] = minf(100.0, float(st.get(k, 50.0)) + BOT_BONUS)
+		st[k] = minf(100.0, float(st.get(k, 50.0)) + float(Game.mode_data.get("bot_bonus", BOT_BONUS)))
 	return out
+
+
+## Barra dell'esperienza nella schermata finale: si riempie e annuncia il nuovo livello.
+class XpLine extends Control:
+	const Profile = preload("res://scripts/profile.gd")
+	var info := {}
+	var t := 0.0
+
+	func _process(delta: float) -> void:
+		t += delta
+		queue_redraw()
+
+	func _draw() -> void:
+		var font := get_theme_default_font()
+		var gain := int(info.get("xp", 0))
+		var lv := int(info.get("level", 1))
+		var up := lv > int(info.get("level_before", lv))
+		var pr: Array = Profile.progress(Game.xp)
+		var k := clampf((t - 0.3) / 1.0, 0.0, 1.0)
+		var e := 1.0 - pow(1.0 - k, 3.0)
+		# prima del guadagno la barra era più indietro (se non si è saliti di livello)
+		var from := 0.0 if up else float(int(pr[0]) - gain) / float(pr[1])
+		var to := float(pr[0]) / float(pr[1])
+		var f := lerpf(from, to, e)
+		draw_string(font, Vector2(0, 20), "LIV. %d" % lv, HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color("9fe3ff"))
+		var r := Rect2(Vector2(80, 6), Vector2(size.x - 200, 18))
+		var bg := StyleBoxFlat.new()
+		bg.bg_color = Color(0, 0, 0, 0.45)
+		bg.set_corner_radius_all(9)
+		draw_style_box(bg, r)
+		if f > 0.0:
+			var fg := StyleBoxFlat.new()
+			fg.bg_color = Color("3aa0ff")
+			fg.set_corner_radius_all(9)
+			draw_style_box(fg, Rect2(r.position, Vector2(maxf(r.size.x * f, 18.0), r.size.y)))
+		draw_string(font, Vector2(r.end.x + 12, 21), "+%d XP" % gain, HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color("6ee07a"))
+		if up and k >= 1.0:
+			var a := clampf((t - 1.3) * 3.0, 0.0, 1.0)
+			var txt := "LIVELLO %d!" % lv
+			for u in Profile.UNLOCKS:
+				if int(u["level"]) == lv:
+					txt += "  Sbloccato: " + str(u["what"])
+			draw_string(font, Vector2(80, 48), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 19, Color(1.0, 0.82, 0.25, a))
+
+
+# ---------------------------------------------------------------- pista di prova (tutorial)
+
+func _start_tutorial() -> void:
+	tut_hold = true
+	var ov := Overlay.new()
+	add_child(ov)
+	var btn := func(b) -> Callable:
+		return func() -> Rect2: return Rect2(b.position - b.size * 0.5, b.size).grow(6)
+	var ctl := func(c: Control) -> Callable:
+		return func() -> Rect2: return c.get_global_rect().grow(4)
+	var mid := func() -> Rect2:
+		var vs := get_viewport().get_visible_rect().size
+		return Rect2(vs.x * 0.3, vs.y * 0.36, vs.x * 0.4, vs.y * 0.3)
+	ov.run([
+		{"text": "Benvenuto sulla pista di prova! Qui nessuno ti giudica: proviamo insieme i comandi, poi si corre per davvero. Sono solo 2 giri.", "mood": "happy", "count": "1/9"},
+		{"text": "[b]TURBO[/b]: tienilo premuto per accelerare. Se lo lasci, la macchina rallenta fino alla velocità di crociera. (Tastiera: D o freccia destra)", "mood": "point", "hole": btn.call(btn_boost), "count": "2/9"},
+		{"text": "[b]FRENO[/b]: rallenta prima delle curve strette, dei ponti e dei giri della morte. Se arrivi troppo forte voli fuori pista! (A o freccia sinistra)", "mood": "warn", "hole": btn.call(btn_brake), "count": "3/9"},
+		{"text": "[b]Cambio corsia[/b]: fai scorrere il dito a destra o a sinistra nelle zone di cambio e nei varchi del muro, quelli a strisce verdi e bianche. (Q ed E)", "mood": "point", "hole": mid, "count": "4/9"},
+		{"text": "[b]CARICA[/b]: è il tifo per la tua macchina. Ogni volta che lo premi si riempie la mossa speciale. (Spazio)", "mood": "happy", "hole": btn.call(btn_cheer), "count": "5/9"},
+		{"text": "La [b]mossa speciale[/b] dipende dallo stile della tua macchina: quando il pulsante si accende è carica. Usala nel momento giusto! (Invio)", "mood": "point", "hole": btn.call(btn_special), "count": "6/9"},
+		{"text": "Il cruscotto: la velocità in km/h, il turbo e la batteria. Se la batteria finisce, la macchina si ferma!", "mood": "think", "hole": ctl.call(dash), "count": "7/9"},
+		{"text": "Qui vedi il giro e la tua posizione. A destra la mappa: avversari, bivi e smistatori.", "mood": "point", "hole": ctl.call(lap_box), "count": "8/9"},
+		{"text": "Tutto chiaro? Al via tieni premuto TURBO e frena prima delle curve. Forza, {name}!", "mood": "happy", "button": "VIA! ►", "count": "9/9"},
+	])
+	ov.finished.connect(func():
+		tut_hold = false
+		ov.queue_free())
+	ov.skipped.connect(func():
+		Game.tut_step = "done"
+		Game.save_game()
+		tut_hold = false
+		ov.queue_free())
+
+
+## 72.53 -> "1:12.53"
+static func fmt_time(sec: float) -> String:
+	if sec <= 0.0:
+		return "--"
+	return "%d:%05.2f" % [int(sec) / 60, fmod(sec, 60.0)]

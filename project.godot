@@ -3,10 +3,12 @@ config_version=5
 
 [application]
 
-config/name="Turbo Lab 4WD"
+config/name="TURBO RIAL"
 run/main_scene="res://scenes/main_menu.tscn"
 config/features=PackedStringArray("4.7", "Forward Plus")
-config/icon="res://icon.svg"
+config/icon="res://icon.png"
+config/use_custom_user_dir=true
+config/custom_user_dir_name="Godot/app_userdata/Turbo Lab 4WD"
 
 [autoload]
 

@@ -1034,7 +1034,7 @@ func _start_gantry(edge_u: float) -> void:
 		MK.box(g, Vector3(bw / 12.0, 0.12, 0.2), Vector3(-bw * 0.5 + (i + 0.5) * bw / 12.0, 2.12, 0), Color.WHITE if i % 2 == 0 else Color("111111"))
 	for sd in [1.0, -1.0]:
 		var lab := Label3D.new()
-		lab.text = "TURBO LAB 4WD"
+		lab.text = "TURBO RIAL"
 		lab.font_size = 96
 		lab.pixel_size = 0.004
 		lab.outline_size = 12

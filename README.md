@@ -1,4 +1,4 @@
-# Turbo Lab 4WD
+# TURBO RIAL
 
 Gioco per Android (poi iOS) in cui costruisci una mini auto 4WD pezzo per pezzo e la porti in gara contro bot e altri giocatori. Fatto con Godot 4.7.
 
@@ -25,6 +25,8 @@ Carrozzerie, telai, ruote, rullini e alettoni sono modelli realistici in `models
 
 Ogni modello ha le ombre dei dettagli "cotte" nei colori dei vertici (niente texture, leggero per i telefoni: circa 33.000 triangoli per macchina, che Godot riduce da solo con la distanza). I materiali hanno nomi fissi (`paint`, `glass`, `trim`, `rim`, ...) che il gioco sostituisce con vernice, finitura e colori scelti. Un modello fatto a mano da un artista può prendere il posto di uno generato: basta lo stesso nome di file e gli stessi nomi dei materiali. I pezzi senza modello (motori, schede, pile) usano ancora quelli costruiti dal codice e sotto una carrozzeria piena non si disegnano.
 
+Mastro Volt, il meccanico 3D (`models/mechanic/mastro_volt.glb`, con scheletro e animazioni idle, talk, wave, point, present, sad, happy, think, walk, thumbs) ha uno script a parte: `blender --background --factory-startup --python tools/blender/make_mechanic.py -- models/mechanic/mastro_volt.glb [cartella_foto]` (con la cartella fa anche le foto di controllo di ogni animazione). Un modello fatto a mano può sostituirlo: stesso file, stessi nomi di ossa e animazioni.
+
 Filtri utili dello script: `bo_` carrozzerie, `ch_` telai, `garage` attrezzature del garage, `banco` attrezzi del banco dell'officina (`models/bench/`). Le carrozzerie sono superfici scolpite per linee longitudinali (tabella `DESIGNS`), circa 16.000 triangoli l'una. Le grafiche stampate (strisce e numero) sono SVG in `scripts/look.gd` e si spengono in cabina di verniciatura con "Grafica di serie".
 
 Per cambiare schermata si usa `Game.go(percorso)`: la dissolvenza copre il caricamento e il primo fotogramma nero delle viste 3D.
@@ -47,7 +49,11 @@ Per cambiare schermata si usa `Game.go(percorso)`: la dissolvenza copre il caric
 - `scripts/workshop.gd`: officina (montaggio, carrozzeria, analisi); i cavi si collegano da soli
 - `scripts/analysis_view.gd`: strumenti di analisi e banco a rulli
 - `scripts/mechanic.gd`: Mastro Volt, il meccanico: consigli sui pezzi che non vanno d'accordo e commento dopo la gara
-- `scripts/mech_buddy.gd`: Mastro Volt a figura intera, disegnato e animato, con il fumetto
+- `scripts/mech_buddy.gd`: Mastro Volt a figura intera con il fumetto (il modello 3D se c'è, altrimenti disegnato)
+- `scripts/mechanic3d.gd`: Mastro Volt 3D nelle scene (animazioni, cammina fino a un punto, si gira)
+- `scripts/tutorial_overlay.gd`: tutorial a passi: velo scuro con un buco su quello che si spiega, fumetto, AVANTI, "Salta tutorial" (prove: `-- --tut-at=N`)
+- `scripts/garage_tutorial.gd`: tutorial (`Game.tut_step`): garage abbandonato e giro delle postazioni, regalo del PC e spiegazione del negozio, prima macchina in officina, pista di prova (`race.gd`, modalità "tutorial": 2 giri, comandi spiegati prima del via; prove: `-- --tutorial`), e alla fine nel menu Torneo (livello 10), Partite amichevoli (livello 5) e profilo
+- `scripts/seasons.gd`: stagioni mensili del Torneo: a fine mese il trofeo del grado raggiunto va nella bacheca del profilo (`scripts/profile_screen.gd`: livello, vittorie, gare, podi, trofei di stagione)
 - `scripts/part_info.gd`: spiegazioni semplici dei pezzi (pallini da 1 a 5)
 - `scripts/sfx.gd`: suoni sintetizzati al volo (officina; in gara il motorino che fischia con i giri, spazzole, ingranaggi sotto sforzo, gomme su asfalto, sabbia e ghiaccio, freni, avversari vicini, pubblico, botte, salti e schianti)
 - `tools/buddy_preview.gd`: anteprima delle pose di Mastro Volt

@@ -1,10 +1,12 @@
 extends Control
 ## Garage visto dall'alto: la macchina in uso entra dal portone e si ferma sul ponte.
 ## Si trascina per guardarsi intorno e si tocca per interagire:
-##   - la macchina (o il banco COMPONENTI) apre l'officina dei componenti;
-##   - la cabina VERNICE E LIVREA: colore, finitura e adesivi messi dove si vuole sulla scocca;
-##   - il GOMMISTA: mescola delle gomme, montate con cric e avvitatore;
-##   - i parcheggi: le altre due macchine, da portare sul ponte o da ricominciare.
+##   - la macchina (o il banco dei componenti) apre l'officina dei componenti;
+##   - la cabina di verniciatura: colore, finitura e adesivi (si apre con il capitolo 1 della Storia);
+##   - il gommista: le gomme comprate al PC, montate con cric e avvitatore;
+##   - il PC: catalogo per migliorare l'officina e comprare ricambi, arredi e skin;
+##   - i parcheggi: fino a 4 macchine, da portare sul ponte o da ricominciare.
+## In alto lo stato della macchina è un simbolo (visto verde, punto esclamativo arancione, divieto rosso).
 
 const PM = preload("res://scripts/part_models.gd")
 const BL = preload("res://scripts/build_logic.gd")
@@ -14,6 +16,16 @@ const CarFx = preload("res://scripts/car_fx.gd")
 const GP = preload("res://scripts/garage_props.gd")
 const MK = preload("res://scripts/mesh_kit.gd")
 const Sfx = preload("res://scripts/sfx.gd")
+const CoinBadge = preload("res://scripts/coin_badge.gd")
+const UI = preload("res://scripts/ui_kit.gd")
+const Shop = preload("res://scripts/shop_items.gd")
+const GD = preload("res://scripts/garage_data.gd")
+const Icons = preload("res://scripts/garage_icons.gd")
+const PCScreen = preload("res://scripts/garage_pc.gd")
+const GarageTut = preload("res://scripts/garage_tutorial.gd")
+
+signal pc_opened(screen: Control)
+signal pc_closed
 
 const DRIVE_SPEED := 2.3
 const PAINT_COLORS := ["ff8a1f", "ffd23f", "e53935", "c2185b", "8e44ad", "3949ab", "1e88e5", "00acc1",
@@ -36,13 +48,22 @@ var props := {}
 var sfx: Sfx
 
 # macchine: una per posto (null se vuoto) {holder, inner, fx, segs, seg_t, spot, heading}
-var cars: Array = [null, null, null]
+var cars: Array = [null, null, null, null]
+var props_root: Node3D
+var pc: Control
+var _tick_t := 0.0
+var _anim_t := 0.0
 var mode := "overview"        # overview, moving, paint, tires
+# tutorial: la telecamera segue il giro di Mastro Volt
+var tut: Node
+var tour_on := false
+var tour_look := Vector3.ZERO
+var tour_off := Vector3(0, 7.5, 4.5)
 var pending_mode := ""
 
 # telecamera
-var cam_target := Vector3(0, 0, 0.75)
-var cam_h := 8.4
+var cam_target := Vector3(-0.3, 0, 0.3)
+var cam_h := 9.4
 var orbit_yaw := 0.6
 var orbit_pitch := 0.5
 var orbit_dist := 3.3
@@ -69,14 +90,20 @@ var sel_ring: MeshInstance3D
 
 # gommista
 var tire_axle := "all"
-var tire_pick := "ti_soft"
+var tire_pick := "ti_med"
 var tire_busy := false
 
 # interfaccia
-var top_info: Label
-var reset_btn: Button
+var coins: Control
 var hint: Label
+var hint_t := 8.0
 var bottom_bar: HBoxContainer
+var top_bar: Control
+var status_chip: StatusChip
+var weight_chip: WeightChip
+var slot_pills: Array = []
+var work_chip: WorkChip
+var dock := {}
 var paint_panel: PanelContainer
 var tire_panel: PanelContainer
 var popup: PanelContainer
@@ -98,8 +125,11 @@ var tire_go: Button
 
 func _ready() -> void:
 	theme = Game.get_theme()
+	if Game.mode == "tutorial":
+		Game.mode = "free"
 	sfx = Sfx.new()
 	add_child(sfx)
+	_demo_args()
 	_build_world()
 	_build_ui()
 	_spawn_cars()
@@ -117,6 +147,44 @@ func _ready() -> void:
 		_enter_station(st)
 		if _arg("--page=") != "":
 			_show_paint_page.call_deferred(_arg("--page="))
+	elif Game.tut_step in ["garage", "pc", "build", "race"]:
+		tut = GarageTut.new()
+		tut.g = self
+		add_child(tut)
+
+
+## Foto di prova dell'officina (non salvano niente): -- --demo-lv=5 [--demo-skin=notte] [--demo-work=ponte]
+## [--demo-decor] [--demo-open] [--pc=gomme] [--demo-credits=9000]
+func _demo_args() -> void:
+	var lv := _arg("--demo-lv=")
+	var sk := _arg("--demo-skin=")
+	var wk := _arg("--demo-work=")
+	var pcat := _arg("--pc=")
+	var demo := lv != "" or sk != "" or wk != "" or _arg("--demo-decor") != "" or _arg("--demo-open") != "" or _arg("--demo-credits=") != ""
+	if not demo and pcat == "":
+		return
+	if demo:
+		Game.set_meta("no_save", true)
+	if lv != "":
+		for id in GD.ORDER:
+			Game.garage["lv"][id] = clampi(int(lv), 1, 5)
+	if sk != "":
+		Game.garage["skin"] = sk
+	if wk != "":
+		Game.garage["job"] = {"id": wk, "to": GD.lv(wk) + 1, "end": GD.now() + 600, "dur": 900}
+	if _arg("--demo-decor") != "":
+		Game.garage["decor"] = []
+		for d in GD.DECOR:
+			Game.garage["decor"].append(d["id"])
+		Game.garage["sign"] = "OFFICINA TURBO"
+	if _arg("--demo-open") != "":
+		Game.story_done = maxi(Game.story_done, 1)
+		Game.garage["slot3"] = true
+		Game.garage["slot4"] = true
+	if _arg("--demo-credits=") != "":
+		Game.credits = int(_arg("--demo-credits="))
+	if pcat != "":
+		_open_pc.call_deferred(pcat)
 
 
 func _arg(prefix: String) -> String:
@@ -144,7 +212,7 @@ func _build_world() -> void:
 	var env_node := WorldEnvironment.new()
 	var e := Environment.new()
 	e.background_mode = Environment.BG_COLOR
-	e.background_color = Color("10141a")
+	e.background_color = Color("1a120c")
 	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	e.ambient_light_color = Color("c9d4e6")
 	e.ambient_light_energy = 0.4
@@ -156,7 +224,7 @@ func _build_world() -> void:
 	world.add_child(env_node)
 	var s := Look.sun(world, Vector3(-58, 32, 0), 0.45, Color("fff1de"), 12.0)
 	s.shadow_opacity = 0.6
-	props = GP.build(world)
+	_build_props()
 	cam = Camera3D.new()
 	cam.fov = 40
 	cam.far = 200
@@ -178,9 +246,20 @@ func _build_world() -> void:
 	world.add_child(sel_ring)
 
 
+## Attrezzature, pareti, arredi: si rifanno da capo quando l'officina cambia (miglioria finita, skin, arredi).
+func _build_props() -> void:
+	if props_root:
+		world.remove_child(props_root)
+		props_root.free()
+	props_root = Node3D.new()
+	world.add_child(props_root)
+	props = GP.build(props_root, GD.look())
+	hover_zone = ""
+
+
 func _spawn_cars() -> void:
 	for i in Game.SLOT_COUNT:
-		if BL.chassis(Game.slot_build(i)).is_empty():
+		if not GD.slot_open(i) or BL.chassis(Game.slot_build(i)).is_empty():
 			continue
 		var c := _make_car(i)
 		cars[i] = c
@@ -220,10 +299,13 @@ func _rebuild_car(c: Dictionary) -> void:
 
 func _open_door() -> void:
 	var slats: Node3D = props["door"]
+	if slats.has_meta("tw"):
+		(slats.get_meta("tw") as Tween).kill()
 	var tw := create_tween()
 	tw.tween_property(slats, "position:y", 1.1, 0.9).set_trans(Tween.TRANS_SINE)
 	tw.tween_interval(2.6)
 	tw.tween_property(slats, "position:y", 0.0, 1.2).set_trans(Tween.TRANS_SINE)
+	slats.set_meta("tw", tw)
 
 
 ## Fa seguire alla macchina un tragitto di garage_props. A fine corsa si passa alla modalità "then".
@@ -251,6 +333,19 @@ func _route_time(route: Array) -> float:
 func _process(delta: float) -> void:
 	toast_t -= delta
 	toast_l.modulate.a = clampf(toast_t, 0.0, 1.0)
+	hint_t -= delta
+	hint.modulate.a = clampf(hint_t, 0.0, 1.0)
+	_animate_props(delta)
+	# lavori dell'officina: si controlla una volta al secondo
+	_tick_t -= delta
+	if _tick_t <= 0.0:
+		_tick_t = 1.0
+		work_chip.refresh()
+		var done := GD.tick()
+		if done != "":
+			sfx.play("ok")
+			_toast("%s migliorato al livello %d: %s!" % [GD.STATIONS[done]["name"], GD.lv(done), GD.LV_NAMES[GD.lv(done)]])
+			_world_changed()
 	var any_moving := false
 	for c in cars:
 		if c == null:
@@ -265,6 +360,33 @@ func _process(delta: float) -> void:
 		mode = pending_mode
 		_on_arrived()
 	_update_camera(delta)
+
+
+## Luci che sfarfallano (officina rovinata), anelli olografici, lampeggianti del cantiere, drone.
+func _animate_props(delta: float) -> void:
+	_anim_t += delta
+	for l in props.get("flicker", []):
+		var on := sin(_anim_t * 23.0) * sin(_anim_t * 3.7 + float(l.get_instance_id() % 7)) > -0.55
+		(l as Light3D).visible = on
+	for sp in props.get("spin", []):
+		var n: Node3D = sp["node"]
+		if sp.get("swing", false):
+			n.rotation.y = sin(_anim_t * float(sp["speed"])) * 1.2
+		else:
+			n.rotation.y += delta * float(sp["speed"])
+	for b in props.get("beacons", []):
+		(b as Node3D).rotation.y += delta * 5.0
+	var dr = props.get("drone", null)
+	if dr:
+		(dr as Node3D).position = GP.LIFT + Vector3(sin(_anim_t * 0.4) * 0.8, 1.3 + sin(_anim_t * 1.7) * 0.05, cos(_anim_t * 0.4) * 0.6 - 0.3)
+		(dr as Node3D).rotation.y = -_anim_t * 0.4
+
+
+## L'officina è cambiata: si rifà il mondo (se non c'è nulla in movimento) e l'interfaccia.
+func _world_changed() -> void:
+	if mode == "overview" and not tire_busy:
+		_build_props()
+	_refresh_ui()
 
 
 func _step_car(c: Dictionary, delta: float) -> void:
@@ -292,6 +414,11 @@ func _step_car(c: Dictionary, delta: float) -> void:
 	if u >= 1.0:
 		(c["segs"] as Array).pop_front()
 		c["seg_t"] = 0.0
+		if (c["segs"] as Array).is_empty():
+			# fine corsa: posizione e direzione esatte, nessun residuo che la lasci storta
+			var end := GP.pose(sg["curve"], float(sg["len"]), sg["rev"])
+			holder.position = Vector3(end[0].x, holder.position.y, end[0].z)
+			c["heading"] = end[1]
 
 
 func _apply_headings(delta: float, snap: bool) -> void:
@@ -350,7 +477,10 @@ func _update_camera(delta: float) -> void:
 	# mentre la macchina si sposta la telecamera resta in alto: scende solo quando è ferma al posto
 	var focus := mode == "paint" or mode == "tires"
 	var ac := _active()
-	if focus and not ac.is_empty():
+	if tour_on:
+		look = tour_look
+		pos = tour_look + tour_off
+	elif focus and not ac.is_empty():
 		var t := _car_pos(ac) + Vector3(0, 0.15, 0)
 		var dir := Vector3(sin(orbit_yaw) * cos(orbit_pitch), sin(orbit_pitch), cos(orbit_yaw) * cos(orbit_pitch))
 		# con il pannello a destra la macchina si sposta un po' a sinistra
@@ -414,8 +544,8 @@ func _hide_occluders(focus: bool) -> void:
 	for i in cars.size():
 		if cars[i] != null:
 			(cars[i]["holder"] as Node3D).visible = i == Game.active_slot or not (focus and _blocks(eye, tgt, _car_pos(cars[i]), 0.95))
-	for id in props["zones"]:
-		(props["zones"][id]["label"] as Node3D).visible = not focus
+	for i in props.get("bay_locks", {}):
+		(props["bay_locks"][i] as Node3D).visible = not focus
 
 
 # ================================================================ input
@@ -534,7 +664,7 @@ func _hover(pos: Vector2) -> void:
 	var zones: Dictionary = props["zones"]
 	for id in zones:
 		for m in zones[id]["mats"]:
-			(m as StandardMaterial3D).emission_energy_multiplier = 4.0 if id == z else 1.0
+			(m as StandardMaterial3D).emission_energy_multiplier = 4.0 if id == z else float(zones[id]["base"])
 
 
 func _tap(pos: Vector2) -> void:
@@ -564,6 +694,32 @@ func _tap(pos: Vector2) -> void:
 		"bench":
 			sfx.play("tap")
 			_go_components()
+		"pc":
+			if GD.look()["pc"]:
+				_open_pc()
+
+
+## Rettangolo sullo schermo di una zona del garage (centro, mezza larghezza, mezza profondità, altezza).
+func screen_rect(c: Vector3, hw: float, hd: float, h := 0.5) -> Rect2:
+	var r := Rect2()
+	var first := true
+	for x in [-hw, hw]:
+		for z in [-hd, hd]:
+			for y in [0.0, h]:
+				var p := c + Vector3(x, y, z)
+				if cam.is_position_behind(p):
+					continue
+				var sp := cam.unproject_position(p)
+				if first:
+					r = Rect2(sp, Vector2.ZERO)
+					first = false
+				else:
+					r = r.expand(sp)
+	return r
+
+
+func screen_point(p: Vector3) -> Vector2:
+	return cam.unproject_position(p)
 
 
 # ================================================================ azioni
@@ -573,9 +729,20 @@ func _go_components() -> void:
 
 
 func _enter_station(which: String) -> void:
+	if mode != "overview":
+		return
 	var c := _active()
+	if which == "paint" and not GD.paint_open():
+		_toast("Cabina chiusa: si apre finendo il capitolo %d della Storia" % GD.PAINT_CHAPTER)
+		sfx.play("bad")
+		return
+	var st := "vernice" if which == "paint" else "gommista"
+	if GD.busy(st):
+		_toast("%s in lavori: pronto tra %s" % [GD.STATIONS[st]["name"], GD.fmt_time(GD.time_left())])
+		sfx.play("bad")
+		return
 	if c.is_empty():
-		_toast("Prima costruisci il telaio: tocca il banco COMPONENTI")
+		_toast("Prima costruisci il telaio: tocca il banco dei componenti")
 		sfx.play("bad")
 		return
 	sfx.play("tap")
@@ -596,9 +763,12 @@ func _leave_station() -> void:
 	_drive(c, GP.back(GP.route_station(GP.PAINT if mode == "paint" else GP.TIRES)), "overview")
 
 
-## Porta sul ponte la macchina del posto i: quella in uso torna al suo parcheggio.
+## Porta sul ponte la macchina del posto i: quella in uso scende dal ponte e va avanti nel suo posto,
+## poi l'altra esce in retromarcia dal suo posto e sale sul ponte. Una manovra a testa.
 func _bring_to_lift(i: int) -> void:
 	_close_popup()
+	if mode != "overview" or i == Game.active_slot or not GD.slot_open(i):
+		return
 	var old := _active()
 	var old_i := Game.active_slot
 	Game.select_slot(i)
@@ -645,51 +815,64 @@ func _toast(msg: String) -> void:
 # ================================================================ interfaccia
 
 func _build_ui() -> void:
-	var top := PanelContainer.new()
-	var tsb := StyleBoxFlat.new()
-	tsb.bg_color = Color(0.05, 0.07, 0.1, 0.78)
-	tsb.set_corner_radius_all(14)
-	tsb.content_margin_left = 10
-	tsb.content_margin_right = 16
-	tsb.content_margin_top = 8
-	tsb.content_margin_bottom = 8
-	top.add_theme_stylebox_override("panel", tsb)
-	top.position = Vector2(14, 14)
-	add_child(top)
+	# in alto a sinistra, come nelle altre schermate: casa e titolo grande; sotto i posti auto e lo stato
+	top_bar = VBoxContainer.new()
+	top_bar.position = Vector2(24, 18)
+	top_bar.add_theme_constant_override("separation", 8)
+	add_child(top_bar)
 	var th := HBoxContainer.new()
-	th.add_theme_constant_override("separation", 14)
-	top.add_child(th)
-	var back := Button.new()
-	back.text = "◄ Menu"
-	back.custom_minimum_size = Vector2(100, 44)
-	back.pressed.connect(func():
-		Game.save_game()
-		Game.go("res://scenes/main_menu.tscn"))
+	th.add_theme_constant_override("separation", 16)
+	top_bar.add_child(th)
+	var back := UI.home_button(58, true)
+	back.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	th.add_child(back)
-	var tv := VBoxContainer.new()
-	tv.add_theme_constant_override("separation", -2)
-	th.add_child(tv)
 	var title := Label.new()
 	title.text = "GARAGE"
-	title.add_theme_font_size_override("font_size", 26)
-	tv.add_child(title)
-	top_info = Label.new()
-	top_info.add_theme_font_size_override("font_size", 15)
-	tv.add_child(top_info)
-	reset_btn = Button.new()
-	reset_btn.text = "Ricomincia da capo"
-	reset_btn.custom_minimum_size = Vector2(0, 40)
-	reset_btn.add_theme_font_size_override("font_size", 14)
-	reset_btn.add_theme_stylebox_override("normal", Game._box(Color("6e2626"), 10, 10))
-	reset_btn.add_theme_stylebox_override("hover", Game._box(Color("8e2b2b"), 10, 10))
-	reset_btn.add_theme_color_override("font_color", Color.WHITE)
-	reset_btn.add_theme_color_override("font_hover_color", Color.WHITE)
-	reset_btn.pressed.connect(func(): _ask_reset(Game.active_slot))
-	th.add_child(reset_btn)
+	title.add_theme_font_size_override("font_size", 40)
+	title.add_theme_constant_override("outline_size", 8)
+	title.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.55))
+	th.add_child(title)
+	var chips := HBoxContainer.new()
+	chips.add_theme_constant_override("separation", 8)
+	top_bar.add_child(chips)
+	for i in Game.SLOT_COUNT:
+		var sp := SlotPill.new()
+		sp.slot = i
+		sp.tooltip_text = "Posto auto %d" % (i + 1)
+		var idx := i
+		sp.pressed.connect(func(): _slot_pressed(idx))
+		chips.add_child(sp)
+		slot_pills.append(sp)
+	var sep := Control.new()
+	sep.custom_minimum_size = Vector2(6, 0)
+	chips.add_child(sep)
+	status_chip = StatusChip.new()
+	status_chip.pressed.connect(func():
+		_toast(GD.status_text(Game.slot_build(Game.active_slot))))
+	chips.add_child(status_chip)
+	weight_chip = WeightChip.new()
+	weight_chip.pressed.connect(func():
+		_toast("Peso della macchina: massimo %d g" % int(Catalog.WEIGHT_LIMIT)))
+	chips.add_child(weight_chip)
+
+	# in alto a destra: cantiere in corso e crediti
+	var tr := HBoxContainer.new()
+	tr.add_theme_constant_override("separation", 12)
+	add_child(tr)
+	work_chip = WorkChip.new()
+	work_chip.pressed.connect(func(): _open_pc("migliorie"))
+	tr.add_child(work_chip)
+	coins = CoinBadge.new()
+	coins.amount = Game.credits
+	coins.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	tr.add_child(coins)
+	tr.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 22)
+	tr.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	top_bar.set_meta("right", tr)
 
 	hint = Label.new()
 	hint.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	hint.position = Vector2(-330, -116)
+	hint.position = Vector2(-330, -150)
 	hint.size = Vector2(660, 30)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.add_theme_font_size_override("font_size", 16)
@@ -698,25 +881,31 @@ func _build_ui() -> void:
 	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(hint)
 
+	# in basso: una fila di pulsanti tondi con il disegno di cosa fanno, e CORRI a destra
 	bottom_bar = HBoxContainer.new()
-	bottom_bar.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	bottom_bar.add_theme_constant_override("separation", 12)
+	bottom_bar.add_theme_constant_override("separation", 18)
 	bottom_bar.alignment = BoxContainer.ALIGNMENT_CENTER
-	bottom_bar.position = Vector2(-430, -78)
-	bottom_bar.size = Vector2(860, 60)
 	add_child(bottom_bar)
-	for d in [["COMPONENTI", Color("ff8a1f"), _go_components], ["VERNICE E LIVREA", Color("4fc3f7"), func(): _enter_station("paint")],
-			["GOMMISTA", Color("ffca28"), func(): _enter_station("tires")], ["VAI A CORRERE ►", Color("2ecc71"), _go_race]]:
-		var b := Button.new()
-		b.text = d[0]
-		b.custom_minimum_size = Vector2(196, 56)
-		b.add_theme_font_size_override("font_size", 18)
-		var sb := Game._box(d[1], 12, 12)
-		b.add_theme_stylebox_override("normal", sb)
-		b.add_theme_stylebox_override("hover", Game._box((d[1] as Color).lightened(0.15), 12, 12))
-		b.add_theme_stylebox_override("pressed", Game._box((d[1] as Color).darkened(0.15), 12, 12))
-		b.pressed.connect(d[2])
+	for d in [["parts", "wrench", "Componenti", Color("ff8a1f"), _go_components],
+			["paint", "spray", "Vernice", Color("4fc3f7"), func(): _enter_station("paint")],
+			["tires", "tire", "Gomme", Color("ffca28"), func(): _enter_station("tires")],
+			["pc", "pc", "PC", Color("00e5ff"), func(): _open_pc()]]:
+		var b := DockButton.new()
+		b.kind = d[1]
+		b.caption = d[2]
+		b.accent = d[3]
+		b.tooltip_text = d[2]
+		b.pressed.connect(d[4])
 		bottom_bar.add_child(b)
+		dock[d[0]] = b
+	var go := RaceButton.new()
+	go.tooltip_text = "Vai a correre"
+	go.pressed.connect(_go_race)
+	bottom_bar.add_child(go)
+	dock["race"] = go
+	bottom_bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE, 18)
+	bottom_bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	bottom_bar.grow_vertical = Control.GROW_DIRECTION_BEGIN
 
 	paint_panel = _side_panel("VERNICE E LIVREA")
 	_fill_paint(paint_panel.get_child(0))
@@ -726,15 +915,25 @@ func _build_ui() -> void:
 	popup = PanelContainer.new()
 	popup.visible = false
 	popup.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	popup.position = Vector2(-220, -250)
-	popup.custom_minimum_size = Vector2(440, 0)
+	popup.position = Vector2(-230, -330)
+	popup.custom_minimum_size = Vector2(460, 0)
+	var psb := StyleBoxFlat.new()
+	psb.bg_color = Color(0.07, 0.09, 0.13, 0.95)
+	psb.set_corner_radius_all(18)
+	psb.border_color = Color(1, 1, 1, 0.1)
+	psb.set_border_width_all(1)
+	psb.set_content_margin_all(16)
+	psb.shadow_color = Color(0, 0, 0, 0.4)
+	psb.shadow_size = 14
+	popup.add_theme_stylebox_override("panel", psb)
 	add_child(popup)
 
 	toast_l = Label.new()
 	toast_l.set_anchors_preset(Control.PRESET_CENTER)
-	toast_l.position = Vector2(-320, -20)
-	toast_l.size = Vector2(640, 40)
+	toast_l.position = Vector2(-340, -20)
+	toast_l.size = Vector2(680, 40)
 	toast_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	toast_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	toast_l.add_theme_font_size_override("font_size", 22)
 	toast_l.add_theme_color_override("font_color", Color("ffd23f"))
 	toast_l.add_theme_color_override("font_outline_color", Color.BLACK)
@@ -873,6 +1072,10 @@ func _fill_paint(v: VBoxContainer) -> void:
 	for id in Look.FINISHES:
 		var b := Button.new()
 		b.text = Look.FINISHES[id]["name"]
+		if not Shop.owns_finish(id):
+			b.text += " · Negozio"
+			b.disabled = true
+			b.tooltip_text = "Si compra al Negozio"
 		b.toggle_mode = true
 		b.theme_type_variation = "CatButton"
 		b.custom_minimum_size = Vector2(110, 40)
@@ -908,6 +1111,9 @@ func _fill_paint(v: VBoxContainer) -> void:
 		b.theme_type_variation = "CatButton"
 		b.custom_minimum_size = Vector2(52, 52)
 		b.tooltip_text = Look.STICKERS[id]["name"]
+		if not Shop.owns_sticker(id):
+			b.disabled = true
+			b.tooltip_text += " (si compra al Negozio)"
 		b.icon = Look.sticker_texture(id)
 		b.expand_icon = true
 		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1024,7 +1230,7 @@ func _fill_tires(v: VBoxContainer) -> void:
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var grip := clampi(int(round((float(p["mu"]) - 0.7) / 0.55 * 5.0)), 1, 5)
 		b.text = "%s\nPresa %s  ·  Ø %d mm  ·  %d g\n%s" % [p["name"], "●".repeat(grip) + "○".repeat(5 - grip),
-			int(p["dia"]), int(p["weight"]), TIRE_TIPS.get(p["id"], "")]
+			int(p["dia"]), int(p["weight"]), TIRE_TIPS.get(p["id"], "") if GD.owns_part(p["id"]) else "🔒 Da comprare al PC"]
 		b.add_theme_font_size_override("font_size", 13)
 		var pid: String = p["id"]
 		b.pressed.connect(func():
@@ -1032,6 +1238,12 @@ func _fill_tires(v: VBoxContainer) -> void:
 			_refresh_tires())
 		list.add_child(b)
 		tire_btns[pid] = b
+	var more := Button.new()
+	more.text = "Altre gomme al PC"
+	more.theme_type_variation = "CatButton"
+	more.custom_minimum_size = Vector2(0, 40)
+	more.pressed.connect(func(): _open_pc("gomme"))
+	v.add_child(more)
 	tire_go = Button.new()
 	tire_go.text = "MONTA LE GOMME"
 	tire_go.custom_minimum_size = Vector2(0, 54)
@@ -1043,49 +1255,103 @@ func _fill_tires(v: VBoxContainer) -> void:
 func _refresh_tires() -> void:
 	for id in axle_btns:
 		(axle_btns[id] as Button).set_pressed_no_signal(id == tire_axle)
+	if not GD.owns_part(tire_pick):
+		tire_pick = "ti_med"
 	for id in tire_btns:
-		(tire_btns[id] as Button).set_pressed_no_signal(id == tire_pick)
-	var b: Dictionary = Game.build
-	var fr := BL.mounted(b, "wheel_fl")
-	var rr := BL.mounted(b, "wheel_rl")
+		var b := tire_btns[id] as Button
+		var own := GD.owns_part(id)
+		b.disabled = not own
+		b.set_pressed_no_signal(id == tire_pick and own)
+	var bd: Dictionary = Game.build
+	var fr := BL.mounted(bd, "wheel_fl")
+	var rr := BL.mounted(bd, "wheel_rl")
 	tire_now.text = "Ora: davanti %s · dietro %s" % [fr.get("name", "nessuna"), rr.get("name", "nessuna")]
 	tire_go.disabled = tire_busy
 
 
 func _refresh_ui() -> void:
-	var ready := Game.car_ready()
-	var ac := _active()
-	top_info.text = "Macchina %d · %s · Crediti %d" % [Game.active_slot + 1, "pronta per la gara" if ready else ("da completare" if not ac.is_empty() else "posto vuoto"), Game.credits]
-	var bw := Game.slot_build(Game.active_slot)
-	if not BL.chassis(bw).is_empty():
-		top_info.text += " · Peso %d g" % int(BL.compute(bw)["weight"])
-	top_info.add_theme_color_override("font_color", Color("6ee07a") if ready else Color("ffd23f"))
+	var b := Game.slot_build(Game.active_slot)
+	var st := GD.car_status(b)
+	coins.amount = Game.credits
+	status_chip.status = st
+	status_chip.tooltip_text = GD.status_text(b)
+	status_chip.queue_redraw()
+	var empty := BL.chassis(b).is_empty()
+	weight_chip.visible = not empty
+	if not empty:
+		weight_chip.grams = int(BL.compute(b)["weight"])
+		weight_chip.queue_redraw()
+	for sp in slot_pills:
+		(sp as SlotPill).queue_redraw()
+	work_chip.refresh()
 	var overview := mode == "overview"
 	bottom_bar.visible = overview
-	reset_btn.visible = overview and not ac.is_empty()
+	top_bar.visible = mode != "paint" and mode != "tires"
 	paint_panel.visible = mode == "paint"
 	tire_panel.visible = mode == "tires"
+	(top_bar.get_meta("right") as Control).visible = not paint_panel.visible and not tire_panel.visible
+	(dock["paint"] as DockButton).locked = not GD.paint_open()
+	(dock["paint"] as DockButton).busy = GD.busy("vernice")
+	(dock["tires"] as DockButton).busy = GD.busy("gommista")
+	(dock["parts"] as DockButton).warn = st == "bad" or st == "empty"
+	(dock["race"] as RaceButton).can_go = st == "ok" or st == "warn"
+	(dock["pc"] as Control).visible = Game.tut_step != "garage"
+	for k in dock:
+		(dock[k] as Control).queue_redraw()
 	if mode == "tires":
 		_refresh_tires()
 	match mode:
 		"overview":
-			hint.text = ("Tocca la macchina per cambiare i componenti · trascina per guardarti intorno" if not ac.is_empty()
-				else "Posto vuoto: tocca il banco COMPONENTI per costruire la macchina")
-		"moving":
-			hint.text = ""
-		"paint":
-			hint.text = ""
-		"tires":
+			hint.text = ("Tocca la macchina per cambiare i componenti · trascina per guardarti intorno" if not _active().is_empty()
+				else "Posto vuoto: tocca la chiave inglese per costruire la macchina")
+		_:
 			hint.text = ""
 
 
 func _go_race() -> void:
+	if Game.tut_step == "race" and Game.car_ready():
+		Game.mode = "tutorial"
+		Game.save_game()
+		Game.go("res://scenes/race.tscn")
+		return
 	if not Game.car_ready():
-		_toast("La macchina non è ancora pronta: finiscila nei COMPONENTI")
+		_toast("La macchina non può scendere in pista: finiscila nei componenti")
 		sfx.play("bad")
 		return
 	Game.save_game()
 	Game.go("res://scenes/track_select.tscn")
+
+
+## Apre il PC dell'officina (catalogo) su una categoria.
+func _open_pc(cat_id := "migliorie") -> void:
+	if pc != null and is_instance_valid(pc):
+		return
+	if mode == "paint":
+		return
+	_close_popup()
+	sfx.play("tap")
+	pc = PCScreen.new()
+	pc.cat = cat_id
+	pc.changed.connect(func(what: String):
+		if what == "world":
+			_world_changed()
+		else:
+			_refresh_ui()
+		if mode == "tires":
+			_refresh_tires())
+	pc.closed.connect(func():
+		pc = null
+		_refresh_ui()
+		pc_closed.emit())
+	add_child(pc)
+	pc_opened.emit(pc)
+
+
+func _slot_pressed(i: int) -> void:
+	sfx.play("tap")
+	if mode != "overview":
+		return
+	_car_popup(i)
 
 
 func _close_popup() -> void:
@@ -1094,49 +1360,78 @@ func _close_popup() -> void:
 		ch.queue_free()
 
 
+func _popup_btn(h: Container, text: String, col: Color, cb: Callable, fg := Color("1a1a1a")) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(0, 48)
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b.add_theme_stylebox_override("normal", Game._box(col, 12, 12))
+	b.add_theme_stylebox_override("hover", Game._box(col.lightened(0.12), 12, 12))
+	b.add_theme_stylebox_override("pressed", Game._box(col.darkened(0.12), 12, 12))
+	for k in ["font_color", "font_hover_color", "font_pressed_color"]:
+		b.add_theme_color_override(k, fg)
+	b.pressed.connect(cb)
+	h.add_child(b)
+	return b
+
+
 func _car_popup(i: int) -> void:
 	_close_popup()
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 10)
+	v.add_theme_constant_override("separation", 12)
 	popup.add_child(v)
+	var hh := HBoxContainer.new()
+	hh.add_theme_constant_override("separation", 12)
+	v.add_child(hh)
+	var open := GD.slot_open(i)
 	var b := Game.slot_build(i)
 	var empty := BL.chassis(b).is_empty()
+	var ic := StatusChip.new()
+	ic.status = GD.car_status(b) if open else "locked"
+	ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hh.add_child(ic)
+	var tv := VBoxContainer.new()
+	tv.add_theme_constant_override("separation", 0)
+	tv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hh.add_child(tv)
 	var t := Label.new()
-	t.text = "MACCHINA %d" % (i + 1)
+	t.text = "POSTO AUTO %d" % (i + 1)
 	t.add_theme_font_size_override("font_size", 24)
-	v.add_child(t)
-	var st := Label.new()
-	var r := BL.ready_info(b)
-	st.text = "Posto vuoto: costruiscila da zero" if empty else ("Pronta per la gara" if r["ready"] else "Da completare")
-	st.add_theme_color_override("font_color", Color("6ee07a") if r["ready"] else Color("ffd23f"))
-	v.add_child(st)
+	tv.add_child(t)
+	var stl := Label.new()
+	stl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	stl.add_theme_font_size_override("font_size", 15)
+	stl.add_theme_color_override("font_color", Color("9fc3e8"))
+	stl.text = GD.status_text(b) if open else GD.slot_lock_text(i)
+	if i == Game.active_slot and open:
+		stl.text += " · sul ponte"
+	tv.add_child(stl)
+	var x := UI.IconButton.new("close", 44)
+	x.pressed.connect(_close_popup)
+	hh.add_child(x)
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 10)
 	v.add_child(h)
-	var go := Button.new()
-	go.text = "Costruiscila" if empty else "Portala sul ponte"
-	go.custom_minimum_size = Vector2(0, 48)
-	go.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	go.pressed.connect(func():
-		if empty:
-			Game.select_slot(i)
-			_go_components()
+	if not open:
+		if i == 3:
+			_popup_btn(h, "Compralo al PC", Color("00e5ff"), func(): _open_pc("posti"))
+		elif i == 1:
+			_popup_btn(h, "Vai alla Storia", Color("7e57c2"), func():
+				Game.save_game()
+				Game.go("res://scenes/story.tscn"), Color.WHITE)
 		else:
-			_bring_to_lift(i))
-	h.add_child(go)
-	if not empty:
-		var rs := Button.new()
-		rs.text = "Ricomincia"
-		rs.custom_minimum_size = Vector2(0, 48)
-		rs.add_theme_stylebox_override("normal", Game._box(Color("8e2b2b"), 10, 12))
-		rs.add_theme_color_override("font_color", Color.WHITE)
-		rs.pressed.connect(func(): _ask_reset(i))
-		h.add_child(rs)
-	var x := Button.new()
-	x.text = "✕"
-	x.custom_minimum_size = Vector2(48, 48)
-	x.pressed.connect(_close_popup)
-	h.add_child(x)
+			_popup_btn(h, "Ok", Color("4a5868"), _close_popup, Color.WHITE)
+	elif i == Game.active_slot:
+		_popup_btn(h, "Componenti" if not empty else "Costruiscila", Color("ff8a1f"), _go_components)
+	else:
+		_popup_btn(h, "Costruiscila" if empty else "Portala sul ponte", Color("2ecc71"), func():
+			if empty:
+				Game.select_slot(i)
+				_go_components()
+			else:
+				_bring_to_lift(i))
+	if open and not empty:
+		_popup_btn(h, "Ricomincia", Color("8e2b2b"), func(): _ask_reset(i), Color.WHITE).size_flags_horizontal = Control.SIZE_FILL
 	popup.visible = true
 
 
@@ -1371,3 +1666,246 @@ func _change_tires() -> void:
 		sfx.play("ok")
 		_toast("Gomme montate!")
 		_refresh_ui())
+
+
+# ================================================================ controlli disegnati
+
+## Posto auto in alto: cerchio col colore della macchina e il numero; lucchetto se è chiuso,
+## anello bianco se è quella sul ponte, puntino di stato in basso a destra.
+class SlotPill extends Button:
+	var slot := 0
+	var hot := 0.0
+
+	func _init() -> void:
+		flat = true
+		focus_mode = Control.FOCUS_NONE
+		custom_minimum_size = Vector2(44, 44)
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+
+	func _process(delta: float) -> void:
+		var to := 1.0 if is_hovered() else 0.0
+		if absf(hot - to) > 0.01:
+			hot = move_toward(hot, to, delta * 6.0)
+			queue_redraw()
+
+	func _draw() -> void:
+		var c := size * 0.5
+		var r := minf(size.x, size.y) * 0.5 - 3.0
+		var open: bool = GD.slot_open(slot)
+		var active := slot == Game.active_slot
+		draw_circle(c + Vector2(0, 2), r, Color(0, 0, 0, 0.35))
+		if not open:
+			draw_circle(c, r, Color("1c2733").lerp(Color("2c3a4a"), hot))
+			Icons.draw_icon(self, "lock", c, r * 0.5, Color("8496a9"), Color("1c2733"))
+			return
+		var b := Game.slot_build(slot)
+		var empty := BL.chassis(b).is_empty()
+		var col := Game.slot_color(slot) if not empty else Color("2c3a4a")
+		draw_circle(c, r, col.darkened(0.15 - hot * 0.15))
+		if active:
+			draw_arc(c, r + 1.5, 0, TAU, 40, Color.WHITE, 3.0, true)
+		var f := ThemeDB.fallback_font
+		var t := str(slot + 1)
+		var w := f.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, 20).x
+		draw_string_outline(f, Vector2(c.x - w * 0.5, c.y + 7), t, HORIZONTAL_ALIGNMENT_LEFT, -1, 20, 4, Color(0, 0, 0, 0.5))
+		draw_string(f, Vector2(c.x - w * 0.5, c.y + 7), t, HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color.WHITE)
+		if not empty:
+			var st: String = GD.car_status(b)
+			var dc: Color = {"ok": Icons.GREEN, "warn": Icons.ORANGE, "bad": Icons.RED}.get(st, Color.GRAY)
+			draw_circle(c + Vector2(r * 0.72, r * 0.72), 6.5, Color("0b0e13"))
+			draw_circle(c + Vector2(r * 0.72, r * 0.72), 4.8, dc)
+
+
+## Stato della macchina come simbolo: visto verde, punto esclamativo arancione, divieto rosso.
+class StatusChip extends Button:
+	var status := "empty"
+	var t := 0.0
+
+	func _init() -> void:
+		flat = true
+		focus_mode = Control.FOCUS_NONE
+		custom_minimum_size = Vector2(44, 44)
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+
+	func _process(delta: float) -> void:
+		if status in ["warn", "bad"]:
+			t += delta
+			queue_redraw()
+
+	func _draw() -> void:
+		var c := size * 0.5
+		var r := minf(size.x, size.y) * 0.5 - 3.0
+		draw_circle(c + Vector2(0, 2), r, Color(0, 0, 0, 0.35))
+		draw_circle(c, r, Color("1c2733"))
+		var k := 1.0 + (sin(t * 4.0) * 0.06 if status in ["warn", "bad"] else 0.0)
+		match status:
+			"locked":
+				Icons.draw_icon(self, "lock", c, r * 0.5, Color("8496a9"), Color("1c2733"))
+			"empty":
+				Icons.draw_icon(self, "empty", c, r * 0.6, Color.WHITE)
+			_:
+				Icons.draw_icon(self, Icons.status_kind(status), c, r * 0.72 * k, Color.WHITE)
+
+
+## Peso: kettlebell e grammi; arancione vicino al massimo, rosso oltre.
+class WeightChip extends Button:
+	var grams := 0
+
+	func _init() -> void:
+		flat = true
+		focus_mode = Control.FOCUS_NONE
+		custom_minimum_size = Vector2(108, 44)
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+
+	func _draw() -> void:
+		var lim := Catalog.WEIGHT_LIMIT
+		var col := Color.WHITE
+		if grams > lim:
+			col = Icons.RED
+		elif grams > lim * 0.92:
+			col = Icons.ORANGE
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0, 0, 0, 0.4)
+		sb.set_corner_radius_all(int(size.y * 0.5))
+		sb.border_color = Color(col, 0.5)
+		sb.set_border_width_all(1)
+		draw_style_box(sb, Rect2(Vector2(0, 3), size - Vector2(0, 6)))
+		Icons.draw_icon(self, "weight", Vector2(22, size.y * 0.5), 11.0, col, Color("1a2330"))
+		var f := ThemeDB.fallback_font
+		draw_string(f, Vector2(40, size.y * 0.5 + 3), "%d g" % grams, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, col)
+		# barretta sotto: quanto manca al massimo
+		var u := clampf(grams / lim, 0.0, 1.0)
+		draw_rect(Rect2(Vector2(40, size.y - 13), Vector2(size.x - 56, 3)), Color(1, 1, 1, 0.15))
+		draw_rect(Rect2(Vector2(40, size.y - 13), Vector2((size.x - 56) * u, 3)), col)
+
+
+## Cantiere in corso: casco giallo, tempo che manca e barra; si tocca per aprire le migliorie.
+class WorkChip extends Button:
+	var t := 0.0
+
+	func _init() -> void:
+		flat = true
+		focus_mode = Control.FOCUS_NONE
+		custom_minimum_size = Vector2(190, 48)
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+
+	func refresh() -> void:
+		visible = GD.busy()
+		tooltip_text = ""
+		if visible:
+			var j: Dictionary = GD.job()
+			tooltip_text = "%s → livello %d" % [GD.STATIONS[j["id"]]["name"], j["to"]]
+		queue_redraw()
+
+	func _process(delta: float) -> void:
+		t += delta
+
+	func _draw() -> void:
+		if not GD.busy():
+			return
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0, 0, 0, 0.45)
+		sb.set_corner_radius_all(int(size.y * 0.5))
+		sb.border_color = Color("ffca28", 0.6)
+		sb.set_border_width_all(1)
+		draw_style_box(sb, Rect2(Vector2(0, 2), size - Vector2(0, 4)))
+		Icons.draw_icon(self, "helmet", Vector2(24, size.y * 0.5 + 2), 13.0, Color("ffca28"))
+		var f := ThemeDB.fallback_font
+		var left: int = GD.time_left()
+		draw_string(f, Vector2(46, size.y * 0.5 + 2), GD.fmt_time(left) if left > 0 else "Finito!", HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color.WHITE)
+		var u: float = GD.job_progress()
+		draw_rect(Rect2(Vector2(46, size.y - 15), Vector2(size.x - 62, 4)), Color(1, 1, 1, 0.15))
+		draw_rect(Rect2(Vector2(46, size.y - 15), Vector2((size.x - 62) * u, 4)), Color("ffca28"))
+
+
+## Pulsante tondo della barra in basso: disegno, scritta piccola sotto, lucchetto o cantiere.
+class DockButton extends Button:
+	var kind := "wrench"
+	var caption := ""
+	var accent := Color.WHITE
+	var locked := false
+	var busy := false
+	var warn := false
+	var hot := 0.0
+	var t := 0.0
+
+	func _init() -> void:
+		flat = true
+		focus_mode = Control.FOCUS_NONE
+		custom_minimum_size = Vector2(84, 100)
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+
+	func _process(delta: float) -> void:
+		t += delta
+		hot = move_toward(hot, 1.0 if is_hovered() else 0.0, delta * 7.0)
+		queue_redraw()
+
+	func _draw() -> void:
+		var r := 36.0
+		var c := Vector2(size.x * 0.5, r + 4 - hot * 3.0)
+		if button_pressed or (is_hovered() and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)):
+			c.y += 3.0
+		var bg := Color("16202b")
+		draw_circle(c + Vector2(0, 4), r, Color(0, 0, 0, 0.45))
+		draw_circle(c, r, bg.lerp(accent.darkened(0.55), 0.35 + hot * 0.4))
+		draw_arc(c, r - 1.5, 0, TAU, 48, Color(accent, 0.5 + hot * 0.5) if not locked else Color(1, 1, 1, 0.15), 3.0, true)
+		var ic := Color.WHITE if not locked else Color(1, 1, 1, 0.35)
+		Icons.draw_icon(self, kind, c, r * 0.48, ic, bg.lerp(accent.darkened(0.55), 0.35 + hot * 0.4))
+		if locked:
+			draw_circle(c + Vector2(r * 0.62, -r * 0.62), 14.0, Color("0b0e13"))
+			Icons.draw_icon(self, "lock", c + Vector2(r * 0.62, -r * 0.62), 8.0, Color("ffca28"), Color("0b0e13"))
+		elif busy:
+			draw_circle(c + Vector2(r * 0.62, -r * 0.62), 14.0, Color("0b0e13"))
+			Icons.draw_icon(self, "helmet", c + Vector2(r * 0.62, -r * 0.58), 9.0, Color("ffca28"))
+		elif warn:
+			var pulse := 0.8 + 0.2 * sin(t * 5.0)
+			draw_circle(c + Vector2(r * 0.66, -r * 0.66), 9.0 * pulse, Color("e53935"))
+		var f := ThemeDB.fallback_font
+		var w := f.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
+		var ty := c.y + r + 22
+		draw_string_outline(f, Vector2((size.x - w) * 0.5, ty), caption, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, 5, Color(0, 0, 0, 0.7))
+		draw_string(f, Vector2((size.x - w) * 0.5, ty), caption, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(1, 1, 1, 0.9 if not locked else 0.5))
+
+
+## CORRI: pillola verde con la bandiera a scacchi; grigia se la macchina non può correre.
+class RaceButton extends Button:
+	var can_go := false
+	var hot := 0.0
+	var t := 0.0
+
+	func _init() -> void:
+		flat = true
+		focus_mode = Control.FOCUS_NONE
+		custom_minimum_size = Vector2(196, 100)
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+
+	func _process(delta: float) -> void:
+		t += delta
+		hot = move_toward(hot, 1.0 if is_hovered() else 0.0, delta * 7.0)
+		queue_redraw()
+
+	func _draw() -> void:
+		var h := 72.0
+		var r := Rect2(Vector2(4, 4 - hot * 3.0), Vector2(size.x - 8, h))
+		if is_hovered() and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+			r.position.y += 3.0
+		var col := Color("2ecc71") if can_go else Color("4a5868")
+		var sh := StyleBoxFlat.new()
+		sh.bg_color = Color(0, 0, 0, 0.45)
+		sh.set_corner_radius_all(int(h * 0.5))
+		draw_style_box(sh, Rect2(r.position + Vector2(0, 4), r.size))
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = col.lightened(hot * 0.12)
+		sb.set_corner_radius_all(int(h * 0.5))
+		sb.border_color = Color(1, 1, 1, 0.35)
+		sb.set_border_width_all(2)
+		if can_go:
+			sb.shadow_color = Color(col, 0.35 + 0.15 * sin(t * 3.0))
+			sb.shadow_size = 12
+		draw_style_box(sb, r)
+		Icons.draw_icon(self, "flag", r.position + Vector2(40, h * 0.5), 18.0, Color.WHITE, col.lightened(hot * 0.12))
+		var f := ThemeDB.fallback_font
+		draw_string_outline(f, r.position + Vector2(72, h * 0.5 + 10), "CORRI", HORIZONTAL_ALIGNMENT_LEFT, -1, 28, 5, Color(0, 0, 0, 0.25))
+		draw_string(f, r.position + Vector2(72, h * 0.5 + 10), "CORRI", HORIZONTAL_ALIGNMENT_LEFT, -1, 28, Color.WHITE)
+		if not can_go:
+			UI.draw_ban(self, r.position + Vector2(r.size.x - 6, 8), 13.0)

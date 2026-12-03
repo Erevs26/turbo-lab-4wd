@@ -4,6 +4,8 @@ extends Control
 
 signal finished_talking
 
+const Mech3D = preload("res://scripts/mechanic3d.gd")
+
 const SKIN := Color("f1c9a0")
 const SKIN_D := Color("d9a87c")
 const OVERALL := Color("1e5aa8")
@@ -30,10 +32,84 @@ var _next_blink := 2.0
 var _jump := 0.0
 var _arms := [0.25, 0.25, 0.2, 0.35]   # spalla dx, gomito dx, spalla sx, gomito sx (animati)
 var _talking := false
+# versione 3D (se c'è il modello): il personaggio è disegnato in una vista a parte
+var _vp: SubViewport
+var _m3: Mech3D
+var _cam3: Camera3D
 
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if Mech3D.available():
+		_setup_3d()
+
+
+func _setup_3d() -> void:
+	_vp = SubViewport.new()
+	_vp.own_world_3d = true
+	_vp.transparent_bg = true
+	_vp.msaa_3d = Viewport.MSAA_4X
+	_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	add_child(_vp)
+	var env := WorldEnvironment.new()
+	var e := Environment.new()
+	e.background_mode = Environment.BG_CLEAR_COLOR
+	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	e.ambient_light_color = Color("dfe8f5")
+	e.ambient_light_energy = 0.55
+	e.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.environment = e
+	_vp.add_child(env)
+	var key := DirectionalLight3D.new()
+	key.rotation_degrees = Vector3(-35, 30, 0)
+	key.light_energy = 1.25
+	key.light_color = Color("fff3e4")
+	_vp.add_child(key)
+	var rim := DirectionalLight3D.new()
+	rim.rotation_degrees = Vector3(-20, 200, 0)
+	rim.light_energy = 0.7
+	rim.light_color = Color("9fd0ff")
+	_vp.add_child(rim)
+	_m3 = Mech3D.new()
+	_vp.add_child(_m3)
+	_cam3 = Camera3D.new()
+	_cam3.fov = 24
+	_cam3.position = Vector3(0, 0.98, 4.6)
+	_vp.add_child(_cam3)
+	_cam3.look_at(Vector3(0, 0.9, 0))
+	_cam3.current = true
+
+
+## Riquadro dove si disegna il personaggio 3D (piedi in basso, come quello disegnato).
+func _rect3d() -> Rect2:
+	var w := char_h * 0.78
+	var h := char_h * 1.08
+	var cx := 60.0 * char_h / 220.0 if bubble_left else size.x * 0.5
+	return Rect2(Vector2(cx - w * 0.5, size.y - h), Vector2(w, h))
+
+
+func _anim3d() -> String:
+	if _talking:
+		match mood:
+			"happy":
+				return "thumbs"
+			"bad":
+				return "sad"
+			"point":
+				return "point"
+			"think", "warn":
+				return "think"
+		return "talk"
+	match mood:
+		"happy":
+			return "happy" if _jump > 0.0 else "thumbs"
+		"bad":
+			return "sad"
+		"warn", "think":
+			return "think"
+		"point":
+			return "point"
+	return "idle"
 
 
 ## Fa dire una frase a Mastro Volt (con effetto macchina da scrivere).
@@ -111,6 +187,19 @@ func _pose() -> Array:
 # ================================================================ disegno
 
 func _draw() -> void:
+	if _vp:
+		var r := _rect3d()
+		var px := Vector2i(maxi(8, int(r.size.x * 1.5)), maxi(8, int(r.size.y * 1.5)))
+		if _vp.size != px:
+			_vp.size = px
+		_m3.play(_anim3d())
+		_m3.rotation.y = deg_to_rad(-22.0 if flip else 22.0)
+		draw_set_transform(Vector2(0, -sin(_jump * PI) * 10.0 * char_h / 220.0))
+		draw_texture_rect(_vp.get_texture(), r, false)
+		draw_set_transform(Vector2.ZERO)
+		if show_bubble and text != "":
+			_bubble(Vector2(r.position.x + r.size.x * 0.5, r.position.y + r.size.y * 0.16), char_h / 220.0)
+		return
 	var s := char_h / 220.0
 	var base := Vector2(60.0 * s, size.y) if bubble_left else Vector2(size.x * 0.5, size.y)
 	var bob := sin(t * 2.0) * 1.5 * s

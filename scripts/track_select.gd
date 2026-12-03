@@ -4,12 +4,14 @@ extends Control
 const Track = preload("res://scripts/track.gd")
 const Tracks = preload("res://scripts/tracks.gd")
 const BL = preload("res://scripts/build_logic.gd")
+const UI = preload("res://scripts/ui_kit.gd")
+const Menu = preload("res://scripts/main_menu.gd")
 
 const MUTED := Color("6b7a8c")
 
 var cards := {}
 var go_btn: Button
-var car_label: Label
+var veil: Control
 
 
 func _ready() -> void:
@@ -30,26 +32,12 @@ func _ready() -> void:
 	var top := HBoxContainer.new()
 	top.add_theme_constant_override("separation", 14)
 	root.add_child(top)
-	var back := Button.new()
-	back.text = "◄ Menu"
-	back.theme_type_variation = "CatButton"
-	back.custom_minimum_size = Vector2(110, 48)
-	back.pressed.connect(func(): Game.go("res://scenes/main_menu.tscn"))
-	top.add_child(back)
+	top.add_child(UI.home_button(52))
 	var title := Label.new()
 	title.text = "SCEGLI LA PISTA"
 	title.add_theme_font_size_override("font_size", 30)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(title)
-	car_label = Label.new()
-	car_label.add_theme_color_override("font_color", MUTED)
-	top.add_child(car_label)
-	var garage := Button.new()
-	garage.text = "Cambia macchina"
-	garage.theme_type_variation = "CatButton"
-	garage.custom_minimum_size = Vector2(0, 48)
-	garage.pressed.connect(func(): Game.go("res://scenes/garage.tscn"))
-	top.add_child(garage)
 	go_btn = Button.new()
 	go_btn.text = "VIA!"
 	go_btn.custom_minimum_size = Vector2(160, 48)
@@ -119,19 +107,118 @@ func _refresh() -> void:
 		var col := Color.WHITE if on else Color("1f2d3d")
 		(c["name"] as Label).add_theme_color_override("font_color", col)
 		(c["desc"] as Label).add_theme_color_override("font_color", Color(1, 1, 1, 0.9) if on else MUTED)
-	var ready := Game.car_ready()
-	car_label.text = "Macchina %d %s" % [Game.active_slot + 1, "pronta" if ready else "non pronta"]
-	go_btn.disabled = not ready
 
 
+## Dopo la pista: con chi giocare (amici o bot), poi quale macchina.
 func _start() -> void:
-	if not Game.car_ready():
-		Game.go("res://scenes/garage.tscn")
-		return
-	Game.mode = "free"
-	Game.mode_data = {}
-	Game.race_track = Tracks.pick(Game.track_choice)
-	Game.go("res://scenes/race.tscn")
+	Game.save_game()
+	_step_who()
+
+
+func _overlay(title: String, sub: String) -> VBoxContainer:
+	if veil:
+		veil.queue_free()
+	veil = Control.new()
+	veil.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(veil)
+	var dark := ColorRect.new()
+	dark.color = Color(0.03, 0.05, 0.08, 0.82)
+	dark.set_anchors_preset(Control.PRESET_FULL_RECT)
+	veil.add_child(dark)
+	var cc := CenterContainer.new()
+	cc.set_anchors_preset(Control.PRESET_FULL_RECT)
+	veil.add_child(cc)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 18)
+	v.theme = Game.get_theme()
+	cc.add_child(v)
+	var t := Label.new()
+	t.text = title
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	t.add_theme_font_size_override("font_size", 36)
+	t.add_theme_constant_override("outline_size", 8)
+	t.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.45))
+	v.add_child(t)
+	var s := Label.new()
+	s.text = sub
+	s.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	s.add_theme_color_override("font_color", Color("9fc3e8"))
+	v.add_child(s)
+	veil.modulate.a = 0.0
+	create_tween().tween_property(veil, "modulate:a", 1.0, 0.2)
+	return v
+
+
+func _step_who() -> void:
+	var tname: String = "una pista a sorpresa" if Game.track_choice == "random" else str(Tracks.get_track(Game.track_choice)["name"])
+	var v := _overlay("CON CHI GIOCHI?", "Si corre su " + tname)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 20)
+	v.add_child(row)
+	var bots = Menu.MenuBlock.new()
+	bots.setup("CON I BOT", "Tre avversari del computer, subito", Color("1e88e5"), "friendly", _step_car)
+	bots.custom_minimum_size = Vector2(320, 170)
+	bots.appear_delay = 0.05
+	row.add_child(bots)
+	var friends = Menu.MenuBlock.new()
+	friends.setup("CON GLI AMICI", "In arrivo: sfide online con i tuoi amici", Color("8e44ad"), "story", func(): pass)
+	friends.custom_minimum_size = Vector2(320, 170)
+	friends.appear_delay = 0.15
+	friends.locked = true
+	row.add_child(friends)
+	v.add_child(_back_btn(func():
+		veil.queue_free()
+		veil = null))
+
+
+func _step_car() -> void:
+	var v := _overlay("SCEGLI LA MACCHINA", "Corre la macchina che scegli")
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 18)
+	v.add_child(row)
+	var any := false
+	var GDt = load("res://scripts/garage_data.gd")
+	for i in Game.SLOT_COUNT:
+		if not GDt.slot_open(i):
+			continue
+		var ok: bool = BL.ready_info(Game.slot_build(i))["ready"]
+		any = any or ok
+		var empty: bool = BL.chassis(Game.slot_build(i)).is_empty()
+		var b = Menu.MenuBlock.new()
+		var sub := "Pronta per gareggiare" if ok else ("Posto vuoto" if empty else "Non conforme: da finire in Garage")
+		var idx := i
+		b.setup("MACCHINA %d" % (i + 1), sub, Game.slot_color(i).darkened(0.15), "garage", func():
+			if not ok:
+				return
+			Game.select_slot(idx)
+			Game.mode = "free"
+			Game.mode_data = {}
+			Game.race_track = Tracks.pick(Game.track_choice)
+			Game.go("res://scenes/race.tscn"))
+		b.custom_minimum_size = Vector2(240, 160)
+		b.appear_delay = 0.05 + i * 0.08
+		b.locked = not ok
+		row.add_child(b)
+	var h := HBoxContainer.new()
+	h.alignment = BoxContainer.ALIGNMENT_CENTER
+	h.add_theme_constant_override("separation", 14)
+	v.add_child(h)
+	h.add_child(_back_btn(_step_who))
+	if not any:
+		var g := Button.new()
+		g.text = "Nessuna macchina pronta: vai in Garage"
+		g.custom_minimum_size = Vector2(0, 52)
+		g.pressed.connect(func(): Game.go("res://scenes/garage.tscn"))
+		h.add_child(g)
+
+
+func _back_btn(cb: Callable) -> Button:
+	var b := Button.new()
+	b.text = "Indietro"
+	b.custom_minimum_size = Vector2(160, 52)
+	b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	b.pressed.connect(cb)
+	return b
 
 
 ## Disegno dall'alto della pista con i colori della sua ambientazione.

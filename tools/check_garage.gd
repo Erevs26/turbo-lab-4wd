@@ -15,15 +15,25 @@ func _init() -> void:
 func _go() -> void:
 	var w := Node3D.new()
 	root.add_child(w)
+	# officina rovinata (scatoloni e gomme vecchie) e, sopra, tutti gli arredi e il cantiere
 	GP.build(w)
+	var full := Node3D.new()
+	root.add_child(full)
+	var GD = load("res://scripts/garage_data.gd")
+	var decor := []
+	for d in GD.DECOR:
+		decor.append(d["id"])
+	GP.build(full, {"decor": decor, "work": "struttura", "lv": {"ponte": 5}, "paint_open": false})
 	_collect(w, w)
+	_collect(full, full)
 	var bad := 0
 	bad += _check("ingresso", GP.route_enter(), [0, 1, 2])
 	for s in [["vernice", GP.PAINT], ["gommista", GP.TIRES]]:
 		bad += _check("ponte -> " + s[0], GP.route_station(s[1]), [0, 1, 2])
 		bad += _check(s[0] + " -> ponte", GP.back(GP.route_station(s[1])), [0, 1, 2])
-	for i in 3:
-		var others := [0, 1, 2].filter(func(k): return k != i)
+	var all := range(GP.BAYS.size())
+	for i in all:
+		var others := all.filter(func(k): return k != i)
 		bad += _check("ponte -> posto %d" % (i + 1), GP.route_bay(i), others)
 		bad += _check("posto %d -> ponte" % (i + 1), GP.back(GP.route_bay(i)), others)
 	print("Risultato garage: %d problemi" % bad)
@@ -43,7 +53,7 @@ func _collect(n: Node, w: Node3D) -> void:
 			xf = (p as Node3D).transform * xf
 			nm = p.name
 			p = p.get_parent()
-		if nm == "door_slats":
+		if nm == "door_slats" or nm == "barrier_paint":
 			continue      # la serranda è alzata quando si passa
 		var f := m.mesh.get_faces()
 		for i in range(0, f.size(), 3):

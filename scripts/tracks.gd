@@ -206,7 +206,15 @@ static func get_track(id: String) -> Dictionary:
 
 
 static func theme_of(track_def: Dictionary) -> Dictionary:
-	return THEMES.get(track_def.get("theme", "prato"), THEMES["prato"])
+	var th: Dictionary = THEMES.get(track_def.get("theme", "prato"), THEMES["prato"])
+	# skin delle piste comprata al negozio: cambia cielo, luce e nebbia
+	var skin: String = Game.track_skin
+	if skin != "":
+		var Shop = load("res://scripts/shop_items.gd")
+		if Shop.SKINS.has(skin):
+			th = th.duplicate()
+			th.merge(Shop.SKINS[skin], true)
+	return th
 
 
 ## Pista scelta: quella selezionata oppure una a caso.

@@ -63,6 +63,13 @@ static func cup_standings() -> Array:
 	return out
 
 
+## Avvia un torneo a gradi sulla pista estratta dalla ruota.
+static func start_ranked(track: String, opponents: Array, bonus: float) -> void:
+	Game.mode = "ranked"
+	Game.mode_data = {"opponents": opponents, "bot_bonus": bonus}
+	Game.race_track = track
+
+
 ## Registra l'arrivo di una gara. names = nomi in ordine d'arrivo. Restituisce un messaggio.
 static func record(names: Array, player_place: int) -> String:
 	match Game.mode:
@@ -77,6 +84,18 @@ static func record(names: Array, player_place: int) -> String:
 					return "SEI IL CAMPIONE! Hai finito la Storia."
 				return "Capitolo superato! Si apre: %s" % STORY[ch + 1]["title"]
 			return "Serviva arrivare entro il %d° posto. Riprova!" % need
+		"ranked":
+			var Ranked = load("res://scripts/ranked.gd")
+			load("res://scripts/seasons.gd").count_race()
+			var r: Dictionary = Ranked.apply(player_place)
+			Game.save_game()
+			var d0 := int(r["delta"])
+			var msg0 := "Trofei: %s%d" % ["+" if d0 >= 0 else "", d0]
+			if r["promoted"]:
+				msg0 += "  ·  PROMOSSO A %s!" % str(Ranked.tier(int(r["tier"]))["name"]).to_upper()
+			else:
+				msg0 += "  ·  Posizione %d° in %s" % [int(r["rank"]), Ranked.tier(int(r["tier"]))["name"]]
+			return msg0
 		"cup":
 			var d: Dictionary = Game.mode_data
 			var pts: Dictionary = d["points"]

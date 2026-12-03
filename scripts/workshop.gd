@@ -14,6 +14,7 @@ const Sfx = preload("res://scripts/sfx.gd")
 const PartInfo = preload("res://scripts/part_info.gd")
 const Tracks = preload("res://scripts/tracks.gd")
 const Look = preload("res://scripts/look.gd")
+const GD = preload("res://scripts/garage_data.gd")
 
 const INK := Color("1f2d3d")
 const MUTED := Color("6b7a8c")
@@ -406,6 +407,12 @@ func _part_button(p: Dictionary, cb := Callable()) -> Button:
 	var tag := ("   ✔ montato ×%d" % n_mounted) if n_mounted > 1 else ("   ✔ montato" if n_mounted == 1 else "")
 	b.text = "%s%s\n%s" % [p["name"], tag, PartInfo.line(p)]
 	b.custom_minimum_size.y = 72
+	# i ricambi si comprano al PC del garage: quelli che non hai restano chiusi
+	if not GD.owns_part(p["id"]) and n_mounted == 0:
+		b.disabled = true
+		b.text = "🔒 %s\n%s" % [p["name"], "Si compra al PC del garage"]
+		b.tooltip_text = "Al PC del garage: %d crediti" % GD.part_price(p["id"])
+		return b
 	if cb.is_valid():
 		b.pressed.connect(cb)
 	else:
@@ -426,7 +433,7 @@ func _fill_body() -> void:
 	for p in BL.parts_in("alettone"):
 		var b := _part_button(p, _mount_direct.bind("wing", p["id"]))
 		b.button_pressed = build["mounts"].get("wing", "") == p["id"]
-		b.disabled = not build["mounts"].has("body")
+		b.disabled = b.disabled or not build["mounts"].has("body")
 		left_box.add_child(b)
 	var nb := Button.new()
 	nb.text = "Togli l'alettone"
@@ -440,6 +447,9 @@ func _fill_body() -> void:
 		_changed(true))
 	left_box.add_child(nb)
 	_label(left_box, "COLORE", 18)
+	if not GD.paint_open():
+		_label(left_box, "🔒 I colori si sbloccano con la cabina di verniciatura: finisci il capitolo %d della Storia." % GD.PAINT_CHAPTER, 14, MUTED)
+		return
 	var cg := GridContainer.new()
 	cg.columns = 4
 	left_box.add_child(cg)
@@ -708,6 +718,13 @@ func _cycle_track() -> void:
 func _go_race() -> void:
 	var r := BL.ready_info(build)
 	if r["ready"]:
+		if Game.tut_step in ["build", "race"]:
+			# tutorial: dritti alla pista di prova
+			Game.tut_step = "race"
+			Game.mode = "tutorial"
+			Game.save_game()
+			Game.go("res://scenes/race.tscn")
+			return
 		Game.save_game()
 		Game.go("res://scenes/track_select.tscn")
 		return
@@ -767,6 +784,8 @@ func _buddy_idle() -> void:
 		buddy.say(Guide.STEPS[cur]["say"], "point" if cur > 0 else "ok")
 	elif w == "warn":
 		buddy.say(Mechanic.short(mech_tips[0]), "warn")
+	elif Game.tut_step == "race":
+		buddy.say("Che macchina, {name}! Ora proviamola sulla pista di prova: premi IN GARA in alto a destra.".replace("{name}", Game.player_name), "happy")
 	else:
 		buddy.say("La macchina è pronta! Premi IN GARA in alto a destra.", "happy")
 
@@ -785,6 +804,9 @@ func _update_guide() -> void:
 	var steps: Array = Guide.STEPS
 	if cur >= steps.size() and not Game.tutorial_done:
 		Game.tutorial_done = true
+		Game.save_game()
+	if cur >= steps.size() and Game.tut_step == "build" and BL.ready_info(build)["ready"]:
+		Game.tut_step = "race"
 		Game.save_game()
 	var s := ""
 	match Game.level:

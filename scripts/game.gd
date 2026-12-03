@@ -2,9 +2,12 @@ extends Node
 ## Stato globale: macchina costruita, livello di difficoltà, salvataggio, tema e comandi.
 
 const BL = preload("res://scripts/build_logic.gd")
+const Profile = preload("res://scripts/profile.gd")
+const Challenges = preload("res://scripts/challenges.gd")
+const GD = preload("res://scripts/garage_data.gd")
 
 const SAVE_PATH := "user://save_v2.json"
-const SLOT_COUNT := 3
+const SLOT_COUNT := 4
 const STAT_KEYS := ["top", "accel", "grip", "stab", "autonomy", "react", "rob", "brake"]
 const STAT_NAMES := {
 	"top": "Velocità",
@@ -35,16 +38,39 @@ const LEVELS := {
 var build: Dictionary = BL.new_build()
 var body_color := Color("ff8a1f")
 var level := "apprendista"
-var tutorial_done := false
+var tutorial_done := false   # montaggio guidato del manuale finito
+## Tutorial con Mastro Volt: "garage" giro del garage, "pc" regalo del PC e negozio,
+## "build" prima macchina in officina, "race" pista di prova, "menu" torneo e amici, "done" finito.
+var tut_step := "done"
 var bench_done := false
 var skipped_steps: Array = []
 var credits := 0
-var slots: Array = []        # 3 macchine: {"build", "color", "finish", "livery"}
+var slots: Array = []        # 4 posti auto (si sbloccano piano piano, vedi garage_data.gd): {"build", "color", "finish", "livery"}
 var body_finish := "lucido"
 var body_gfx := true         # grafica di serie stampata sulla scocca
 var livery: Array = []       # adesivi della macchina in uso (vedi look.gd)
 var story_done := 0          # capitoli della Storia completati
-var mode := "free"           # "free" amichevole, "story", "cup" torneo
+# profilo del giocatore
+var player_name := ""        # vuoto: al primo avvio si chiede il nome
+var avatar := 0              # icona del profilo (colore del casco)
+var xp := 0                  # esperienza totale (il livello si calcola da qui)
+var tier := 0                # grado del torneo (0 = Legno ... 8 = CAMPIONE)
+var trophies := 0            # trofei del torneo
+# stagioni del torneo (una al mese, vedi seasons.gd)
+var season := ""             # stagione in corso "AAAA-MM"
+var season_races := 0        # tornei corsi in questa stagione
+var cups := {}               # trofei di fine stagione: {id del grado: quante volte}
+var season_log: Array = []   # stagioni finite: [{"season", "tier", "rank"}]
+var season_prize := {}       # premio appena dato (il menu lo mostra una volta)
+var best_times := {}         # record per pista: {id: {"race": secondi gara intera, "lap": secondi giro migliore}}
+var stats := {}              # gare, vittorie, podi... per obiettivi e sfide
+var daily := {}              # sfide del giorno: {"key", "prog", "claimed"}
+var weekly := {}             # sfide della settimana
+var ach_claimed: Array = []  # obiettivi già riscossi
+var owned: Array = []        # oggetti comprati al negozio
+var garage := {}             # officina: livelli, lavori, boost, ricambi, arredi, skin (garage_data.gd)
+var track_skin := ""         # skin delle piste in uso ("" = originale)
+var mode := "free"           # "free" amichevole, "story", "ranked" torneo a gradi
 var mode_data := {}          # stato della modalità (capitolo, gare del torneo, punti)
 var active_slot := 0
 var track_choice := "random"  # id della pista o "random"
@@ -53,6 +79,22 @@ var music_on := true
 var sfx_on := true
 var music_vol := 0.8         # 0..1
 var sfx_vol := 0.8
+# grafica: "alta", "media", "bassa" o "custom" (scelte una per una)
+var gfx_preset := "alta"
+var gfx := GFX_PRESETS["alta"].duplicate()
+
+const GFX_PRESETS := {
+	"alta": {"shadows": true, "reflections": true, "ssao": true, "glow": true, "aa": true, "scale": 1.0},
+	"media": {"shadows": true, "reflections": false, "ssao": true, "glow": true, "aa": true, "scale": 0.85},
+	"bassa": {"shadows": false, "reflections": false, "ssao": false, "glow": false, "aa": false, "scale": 0.7},
+}
+const GFX_NAMES := {
+	"shadows": ["Ombre", "Ombre di macchine e oggetti"],
+	"reflections": ["Riflessi", "Riflessi sul pavimento lucido"],
+	"ssao": ["Ombre di contatto", "Angoli e fessure più profondi"],
+	"glow": ["Bagliore", "Luci, fari e fiamme che brillano"],
+	"aa": ["Bordi lisci", "Antialiasing: niente scalette"],
+}
 
 var body_colors: Array[Color] = [
 	Color("ff8a1f"), Color("ffd23f"), Color("e53935"), Color("8e44ad"),
@@ -65,7 +107,10 @@ var _light_theme: Theme
 func _ready() -> void:
 	_setup_input()
 	load_game()
+	season_prize = load("res://scripts/seasons.gd").check()
 	apply_audio()
+	get_tree().node_added.connect(_on_node_added)
+	apply_gfx.call_deferred()
 	_build_cover()
 	# Foto di prova: -- --shot=C:/percorso/foto.png [--shot-delay=3]
 	var shot := ""
@@ -89,6 +134,79 @@ func apply_audio() -> void:
 			AudioServer.set_bus_name(i, q[0])
 		AudioServer.set_bus_mute(i, not q[1] or q[2] <= 0.0)
 		AudioServer.set_bus_volume_db(i, linear_to_db(maxf(q[2], 0.001) / 0.8))
+
+
+# ---------------------------------------------------------------- grafica
+
+## Sceglie un livello di grafica già pronto (alta, media, bassa).
+func set_gfx_preset(id: String) -> void:
+	if not GFX_PRESETS.has(id):
+		return
+	gfx_preset = id
+	gfx = GFX_PRESETS[id].duplicate()
+	apply_gfx()
+
+
+## Cambia una sola voce della grafica: il livello diventa "personalizzata".
+func set_gfx(key: String, value) -> void:
+	gfx[key] = value
+	gfx_preset = "custom"
+	for id in GFX_PRESETS:
+		if GFX_PRESETS[id] == gfx:
+			gfx_preset = id
+	apply_gfx()
+
+
+## Riapplica la grafica a tutto quello che c'è già in scena.
+func apply_gfx() -> void:
+	_tune_tree(get_tree().root)
+
+
+func _tune_tree(n: Node) -> void:
+	_tune(n)
+	for c in n.get_children():
+		_tune_tree(c)
+
+
+## Ogni viewport, luce e ambiente che entra in scena prende le impostazioni grafiche:
+## così le schermate non devono saperne niente.
+func _on_node_added(n: Node) -> void:
+	if n is SubViewport or n is Light3D or n is WorldEnvironment:
+		# rimandato: le schermate impostano le proprietà anche dopo add_child
+		_tune.call_deferred(n)
+
+
+func _tune(n) -> void:
+	if not is_instance_valid(n):
+		return
+	if n is SubViewport:
+		var vp := n as SubViewport
+		if not vp.has_meta("msaa0"):
+			vp.set_meta("msaa0", vp.msaa_3d)
+		vp.msaa_3d = vp.get_meta("msaa0") if gfx["aa"] else Viewport.MSAA_DISABLED
+		vp.scaling_3d_scale = float(gfx["scale"])
+	elif n is Light3D:
+		var l := n as Light3D
+		if not l.has_meta("shadow0"):
+			l.set_meta("shadow0", l.shadow_enabled)
+		l.shadow_enabled = bool(l.get_meta("shadow0")) and gfx["shadows"]
+	elif n is WorldEnvironment:
+		var e: Environment = (n as WorldEnvironment).environment
+		if e == null:
+			return
+		if not e.has_meta("ssr0"):
+			e.set_meta("ssr0", e.ssr_enabled)
+			e.set_meta("ssao0", e.ssao_enabled)
+			e.set_meta("glow0", e.glow_enabled)
+		e.ssr_enabled = bool(e.get_meta("ssr0")) and gfx["reflections"]
+		e.ssao_enabled = bool(e.get_meta("ssao0")) and gfx["ssao"]
+		e.glow_enabled = bool(e.get_meta("glow0")) and gfx["glow"]
+	elif n == get_tree().root:
+		var w := n as Window
+		if not w.has_meta("msaa0"):
+			w.set_meta("msaa0", w.msaa_3d)
+		w.msaa_3d = w.get_meta("msaa0") if gfx["aa"] else Viewport.MSAA_DISABLED
+		w.scaling_3d_scale = float(gfx["scale"])
 
 
 # ---------------------------------------------------------------- cambio di schermata
@@ -180,19 +298,56 @@ func load_game() -> void:
 	level = str(data.get("level", "apprendista"))
 	story_done = int(data.get("story_done", 0))
 	tutorial_done = bool(data.get("tutorial_done", false))
+	tut_step = str(data.get("tut", "done" if tutorial_done else "garage"))
 	bench_done = bool(data.get("bench_done", false))
 	skipped_steps = data.get("skipped", [])
 	credits = int(data.get("credits", 0))
+	player_name = str(data.get("name", ""))
+	avatar = int(data.get("avatar", 0))
+	xp = maxi(0, int(data.get("xp", 0)))
+	tier = clampi(int(data.get("tier", 0)), 0, 8)
+	trophies = maxi(0, int(data.get("trophies", 0)))
+	season = str(data.get("season", ""))
+	season_races = maxi(0, int(data.get("season_races", 0)))
+	var cu = data.get("cups", {})
+	cups = cu if typeof(cu) == TYPE_DICTIONARY else {}
+	var sl2 = data.get("season_log", [])
+	season_log = sl2 if typeof(sl2) == TYPE_ARRAY else []
+	var bt = data.get("best_times", {})
+	best_times = bt if typeof(bt) == TYPE_DICTIONARY else {}
+	for k in ["stats", "daily", "weekly"]:
+		var d = data.get(k, {})
+		set(k, d if typeof(d) == TYPE_DICTIONARY else {})
+	for k in ["ach_claimed", "owned"]:
+		var a = data.get(k, [])
+		set(k, a if typeof(a) == TYPE_ARRAY else [])
+	var gg = data.get("garage", {})
+	garage = GD.ensure(gg if typeof(gg) == TYPE_DICTIONARY else {})
+	GD.grant_mounted(slots)
+	if not GD.slot_open(active_slot):
+		_sync_active()
+		active_slot = 0
+		_load_active()
+	track_skin = str(data.get("track_skin", ""))
 	track_choice = str(data.get("track", "random"))
 	music_on = bool(data.get("music", true))
 	sfx_on = bool(data.get("sfx", true))
 	music_vol = clampf(float(data.get("music_vol", 0.8)), 0.0, 1.0)
 	sfx_vol = clampf(float(data.get("sfx_vol", 0.8)), 0.0, 1.0)
+	gfx_preset = str(data.get("gfx_preset", "alta"))
+	var g = data.get("gfx", {})
+	if typeof(g) == TYPE_DICTIONARY:
+		for k in gfx:
+			if g.has(k):
+				gfx[k] = float(g[k]) if k == "scale" else bool(g[k])
+	if GFX_PRESETS.has(gfx_preset):
+		gfx = GFX_PRESETS[gfx_preset].duplicate()
 
 
 func _init_slots() -> void:
 	slots.clear()
-	var defaults := ["ff8a1f", "1e88e5", "2ecc71"]
+	var defaults := ["ff8a1f", "1e88e5", "2ecc71", "e53935"]
+	garage = GD.ensure({})
 	for i in SLOT_COUNT:
 		slots.append({"build": BL.new_build(), "color": defaults[i], "finish": "lucido", "livery": [], "gfx": true})
 	active_slot = 0
@@ -220,15 +375,21 @@ func _sync_active() -> void:
 
 func save_game() -> void:
 	_sync_active()
+	if has_meta("no_save"):     # foto di prova: niente sul disco
+		return
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f == null:
 		return
 	f.store_string(JSON.stringify({
 		"slots": slots, "active_slot": active_slot, "level": level,
-		"tutorial_done": tutorial_done, "bench_done": bench_done,
+		"tutorial_done": tutorial_done, "tut": tut_step, "bench_done": bench_done,
 		"skipped": skipped_steps, "credits": credits, "track": track_choice, "music": music_on,
 		"sfx": sfx_on, "music_vol": music_vol, "sfx_vol": sfx_vol,
-		"story_done": story_done,
+		"story_done": story_done, "gfx_preset": gfx_preset, "gfx": gfx,
+		"name": player_name, "avatar": avatar, "xp": xp, "tier": tier, "trophies": trophies,
+		"season": season, "season_races": season_races, "cups": cups, "season_log": season_log, "best_times": best_times,
+		"stats": stats, "daily": daily, "weekly": weekly, "ach_claimed": ach_claimed,
+		"owned": owned, "track_skin": track_skin, "garage": garage,
 	}))
 
 
@@ -274,6 +435,46 @@ func slot_color(i: int) -> Color:
 func add_credits(n: int) -> void:
 	credits += n
 	save_game()
+
+
+func level_num() -> int:
+	return Profile.level_of(xp)
+
+
+## Fine di una gara: esperienza, statistiche e sfide. Restituisce {xp, level_before, level}.
+func record_race(place: int, race_mode: String) -> Dictionary:
+	var lv0 := level_num()
+	var gain := Profile.xp_for_place(place)
+	xp += gain
+	Challenges.count("race")
+	if place == 1:
+		Challenges.count("win")
+	if place <= 3:
+		Challenges.count("podium")
+	match race_mode:
+		"ranked":
+			Challenges.count("ranked")
+		"story":
+			Challenges.count("story")
+		"free":
+			Challenges.count("friendly")
+	save_game()
+	return {"xp": gain, "level_before": lv0, "level": level_num()}
+
+
+## Aggiorna i record della pista. race_t < 0: gara non finita (o pista di prova, con meno giri).
+## Restituisce cosa è migliorato: ["race", "lap"].
+func record_times(track: String, race_t: float, lap_t: float) -> Array:
+	var b: Dictionary = best_times.get(track, {})
+	var out := []
+	if race_t > 0.0 and (not b.has("race") or race_t < float(b["race"])):
+		b["race"] = snappedf(race_t, 0.01)
+		out.append("race")
+	if lap_t > 0.0 and (not b.has("lap") or lap_t < float(b["lap"])):
+		b["lap"] = snappedf(lap_t, 0.01)
+		out.append("lap")
+	best_times[track] = b
+	return out
 
 
 func car_ready() -> bool:
