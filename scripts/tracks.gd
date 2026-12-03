@@ -2,31 +2,44 @@ extends RefCounted
 ## Le piste del gioco: tracciato e ambientazione 3D (il formato dei tratti è spiegato in track.gd).
 ## Tratti: "S" dritto, "A" dritto che si allunga o accorcia da solo per chiudere il giro,
 ## "R"/"L" curva a destra/sinistra [gradi, raggio, zone], "O" giro della morte [lato].
-## Zone: [tipo, inizio nel tratto, lunghezza]. "cross": tipo di ogni incrocio, in ordine di percorso
+## Zone: [tipo, inizio nel tratto, lunghezza, ...]. "cross": tipo di ogni incrocio, in ordine di percorso
 ## ("over" = il secondo passaggio va sopra con un ponte, "level" = incrocio a raso).
+## Ogni pista ha 2-3 cose che solo lei ha; bivi, smistatori e cambi corsia ci sono un po' ovunque.
 
 const JUMP := 1
 const CHANGER := 2
 const UP := 3
 const DOWN := 4
 const BRIDGE := 5
-const TUNNEL := 7
+const SWITCH := 7      # smistatore [SWITCH, inizio, lunghezza, verso]
+const TUNNEL := 20
+const ICE := 21        # ghiaccio [ICE, inizio, lunghezza, corsia (-1 = tutte)]
+const SAND := 22       # sabbia
+const ARROWS := 23     # frecce turbo
+const BUMPS := 24      # dossi
+const BANKED := 25     # parabolica
+const SPLIT := 26      # bivio [SPLIT, inizio, lunghezza, corsia (0 o 2), distanza]
+
+const CH_LEN := 1000.0     # lunghezza delle zone di cambio corsia
+const SPLIT_LEN := 1400.0  # bivio: circa 3 secondi a tutta
+const SW_LEN := 360.0      # smistatore
 
 const TRACKS := [
 	{
+		# solo qui: il grande otto con il sovrappasso, la parabolica, il giro della morte
 		"id": "prato", "name": "Prato Verde", "theme": "prato",
-		"desc": "Un grande otto: passi sopra te stesso con un ponte, poi galleria e giro della morte.",
+		"desc": "Un grande otto che passa sopra se stesso, la parabolica e il giro della morte.",
 		"cross": ["over"],
 		"segments": [
-			["A", 1500.0, [[CHANGER, 1150.0, 480.0]]],
+			["A", 1500.0, [[CHANGER, 950.0, CH_LEN], [SPLIT, 2000.0, SPLIT_LEN, 2, 120.0]]],
 			["R", 90.0, 300.0],
-			["S", 1300.0, [[JUMP, 600.0, 120.0]]],
+			["S", 1600.0],
 			["R", 60.0, 240.0],
 			["L", 60.0, 240.0],
-			["S", 500.0],
+			["S", 600.0, [[SWITCH, 100.0, SW_LEN, 1]]],
 			["R", 90.0, 260.0],
 			["S", 1100.0, [[UP, 80.0, 300.0], [DOWN, 600.0, 300.0]]],
-			["R", 90.0, 300.0],
+			["R", 90.0, 300.0, [[BANKED, 0.0, 480.0]]],
 			["A", 2200.0],
 			["L", 90.0, 300.0],
 			["S", 900.0, [[TUNNEL, 200.0, 700.0]]],
@@ -39,95 +52,95 @@ const TRACKS := [
 		],
 	},
 	{
+		# solo qui: l'incrocio a raso, il salto lungo sul canyon, la sabbia
 		"id": "deserto", "name": "Canyon del Deserto", "theme": "deserto",
-		"desc": "Curvoni veloci, un incrocio a raso, il ponte sul canyon e il giro della morte.",
+		"desc": "Il salto lungo sul canyon, un incrocio a raso e la sabbia che frena: al bivio la strada lunga evita la sabbia.",
 		"cross": ["level"],
 		"segments": [
-			["A", 1800.0, [[JUMP, 1100.0, 120.0]]],
+			["A", 1800.0, [[JUMP, 1000.0, 260.0]]],
 			["R", 120.0, 380.0],
 			["S", 900.0, [[BRIDGE, 130.0, 640.0]]],
 			["R", 60.0, 380.0],
 			["S", 800.0, [[TUNNEL, 100.0, 600.0]]],
 			["R", 90.0, 340.0],
-			["A", 2200.0],
+			["A", 2200.0, [[SWITCH, 400.0, SW_LEN, -1]]],
 			["L", 90.0, 340.0],
-			["S", 700.0, [[CHANGER, 100.0, 500.0]]],
+			["S", 1100.0, [[CHANGER, 50.0, CH_LEN]]],
 			["L", 120.0, 380.0],
-			["S", 700.0, [[UP, 50.0, 250.0], [DOWN, 380.0, 250.0]]],
-			["O", 1.0],
+			["S", 1700.0, [[SPLIT, 100.0, SPLIT_LEN, 2, 220.0], [SAND, 400.0, 800.0, 0], [SAND, 400.0, 800.0, 1]]],
 			["S", 500.0],
 			["L", 60.0, 380.0],
 		],
 	},
 	{
+		# solo qui: i tornanti, il ghiaccio, la galleria lunga con le curve dentro
 		"id": "neve", "name": "Passo Innevato", "theme": "neve",
-		"desc": "Tornanti stretti, una galleria nella roccia e un ponte sopra la pista.",
+		"desc": "Tornanti stretti, un tornante ghiacciato e una lunga galleria con le curve dentro.",
 		"cross": ["over"],
 		"segments": [
-			["A", 2000.0, [[CHANGER, 1300.0, 480.0]]],
+			["A", 2000.0, [[CHANGER, 800.0, CH_LEN]]],
 			["R", 90.0, 260.0],
-			["S", 700.0],
+			["S", 1600.0],
 			["R", 180.0, 160.0],
-			["S", 400.0, [[JUMP, 150.0, 110.0]]],
-			["L", 180.0, 160.0],
-			["S", 900.0],
+			["S", 400.0],
+			["L", 180.0, 160.0, [[ICE, 0.0, 510.0]]],
+			["S", 900.0, [[ICE, 0.0, 200.0], [SWITCH, 350.0, SW_LEN, 1]]],
 			["R", 90.0, 240.0],
-			["S", 500.0, [[TUNNEL, 0.0, 700.0]]],
-			["R", 90.0, 240.0, [[TUNNEL, 0.0, 200.0]]],
-			["A", 2600.0],
+			["S", 500.0, [[TUNNEL, 0.0, 500.0]]],
+			["R", 90.0, 240.0, [[TUNNEL, 0.0, 380.0]]],
+			["A", 2600.0, [[TUNNEL, 0.0, 300.0], [CHANGER, 600.0, CH_LEN], [SPLIT, 2950.0, 1900.0, 0, 100.0]]],
 			["L", 90.0, 240.0],
 			["S", 700.0],
 			["L", 90.0, 240.0],
-			["S", 400.0],
-			["O", -1.0],
-			["S", 400.0],
+			["S", 800.0],
 			["L", 90.0, 240.0],
 			["S", 500.0, [[UP, 50.0, 200.0], [DOWN, 300.0, 180.0]]],
 		],
 	},
 	{
+		# solo qui: il ricciolo che passa sopra se stesso, la sopraelevata lunga, le frecce turbo
 		"id": "notte", "name": "Città di Notte", "theme": "notte",
-		"desc": "Rettilinei tra i palazzi, un incrocio a raso, un ponte, un salto e il giro della morte.",
-		"cross": ["level"],
+		"desc": "La sopraelevata tra i palazzi, il ricciolo che ti fa passare sopra te stesso e le frecce turbo al bivio.",
+		"cross": ["level", "over"],
 		"segments": [
-			["A", 2000.0, [[CHANGER, 1200.0, 500.0]]],
+			["A", 2000.0],
 			["R", 90.0, 280.0],
-			["S", 1100.0, [[BRIDGE, 250.0, 640.0]]],
+			["S", 2700.0, [[CHANGER, 100.0, CH_LEN], [SPLIT, 1150.0, SPLIT_LEN, 0, 220.0], [ARROWS, 1350.0, 1100.0, 0]]],
 			["R", 90.0, 200.0],
-			["S", 400.0],
-			["L", 90.0, 200.0],
-			["S", 300.0],
+			["S", 500.0],
+			["R", 270.0, 200.0],
+			["S", 500.0],
 			["R", 90.0, 200.0],
 			["S", 900.0, [[TUNNEL, 100.0, 600.0]]],
 			["R", 90.0, 280.0],
-			["A", 2400.0],
+			["A", 2800.0, [[BRIDGE, 150.0, 1300.0]]],
 			["L", 90.0, 280.0],
-			["S", 600.0, [[JUMP, 250.0, 100.0]]],
+			["S", 600.0, [[SWITCH, 120.0, SW_LEN, 1]]],
 			["L", 90.0, 280.0],
-			["S", 400.0],
-			["O", 1.0],
-			["S", 400.0],
+			["S", 800.0],
 			["L", 90.0, 280.0],
 			["S", 400.0, [[UP, 30.0, 150.0], [DOWN, 220.0, 150.0]]],
 		],
 	},
 	{
+		# solo qui: il doppio giro della morte, i dossi sul lungomare
 		"id": "spiaggia", "name": "Spiaggia al Tramonto", "theme": "spiaggia",
-		"desc": "Il lungomare con due giri della morte, il ponte sul porto e una galleria nella scogliera.",
+		"desc": "I dossi sul lungomare, il doppio giro della morte e un bivio che finisce nella sabbia.",
 		"segments": [
 			["S", 700.0],
-			["O", 1.0],
-			["A", 2400.0, [[JUMP, 1100.0, 120.0]]],
+			["A", 2400.0, [[BUMPS, 700.0, 700.0]]],
 			["R", 90.0, 360.0],
 			["A", 1200.0, [[TUNNEL, 150.0, 750.0]]],
 			["R", 90.0, 360.0],
 			["S", 1600.0, [[BRIDGE, 400.0, 640.0]]],
 			["L", 40.0, 260.0],
 			["R", 40.0, 260.0],
-			["S", 1800.0, [[CHANGER, 500.0, 500.0]]],
+			["S", 2700.0, [[CHANGER, 100.0, CH_LEN], [SPLIT, 1200.0, SPLIT_LEN, 0, 220.0], [SAND, 1450.0, 900.0, 0]]],
 			["R", 90.0, 320.0],
-			["S", 500.0],
+			["S", 600.0, [[SWITCH, 80.0, SW_LEN, -1]]],
 			["O", 1.0],
+			["S", 150.0],
+			["O", -1.0],
 			["S", 300.0],
 			["R", 90.0, 320.0],
 		],
@@ -196,18 +209,18 @@ static func pick(choice: String) -> String:
 ## Cosa serve alla macchina su ogni pista: [statistica, minimo, perché, come migliorarla].
 const NEEDS := {
 	"prato": [["top", 35, "nel giro della morte serve velocità", "un motore con più giri"],
-		["stab", 30, "c'è un ponte e un salto", "smorzatori o pezzi pesanti più in basso"]],
-	"deserto": [["top", 40, "le curve sono larghe e c'è il giro della morte", "un motore con più giri o un rapporto più lungo"],
-		["stab", 30, "c'è il ponte sul canyon", "smorzatori o rullini doppi"]],
-	"neve": [["grip", 55, "ci sono tornanti stretti", "gomme morbide, rullini grandi o un alettone"],
-		["top", 30, "nel giro della morte serve velocità", "un motore con più giri"]],
+		["grip", 35, "la scorciatoia del bivio ha una curva stretta", "gomme morbide o rullini grandi"]],
+	"deserto": [["stab", 35, "il salto lungo sul canyon fa atterrare forte", "smorzatori o pezzi pesanti più in basso"],
+		["top", 35, "le curve sono larghe e la sabbia frena", "un motore con più giri o un rapporto più lungo"]],
+	"neve": [["grip", 55, "ci sono tornanti stretti e uno è ghiacciato", "gomme morbide, rullini grandi o un alettone"],
+		["stab", 30, "c'è il ponte sopra la pista", "smorzatori"]],
 	"notte": [["top", 35, "i rettilinei sono lunghissimi", "un motore veloce o una carrozzeria che buca l'aria"],
-		["stab", 35, "ci sono un ponte e un salto", "smorzatori o rullini doppi"]],
-	"spiaggia": [["top", 40, "ci sono due giri della morte", "un motore con più giri"],
-		["stab", 30, "c'è il ponte sul porto", "smorzatori"]],
-	"random": [["top", 30, "quasi tutte le piste hanno il giro della morte", "un motore con più giri"],
-		["grip", 35, "potrebbe toccarti una pista con curve strette", "gomme morbide"],
-		["stab", 30, "quasi tutte le piste hanno ponti e salti", "smorzatori"],
+		["stab", 35, "la sopraelevata e il ricciolo sono alti", "smorzatori o rullini doppi"]],
+	"spiaggia": [["top", 40, "c'è il doppio giro della morte", "un motore con più giri"],
+		["stab", 40, "i dossi sul lungomare fanno traballare", "smorzatori"]],
+	"random": [["top", 30, "due piste hanno il giro della morte", "un motore con più giri"],
+		["grip", 35, "potrebbe toccarti una pista con curve strette o ghiaccio", "gomme morbide"],
+		["stab", 30, "quasi tutte le piste hanno ponti, salti o dossi", "smorzatori"],
 		["autonomy", 25, "le piste sono lunghe: non restare a secco", "una batteria con più mAh"]],
 }
 

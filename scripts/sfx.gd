@@ -15,6 +15,13 @@ var _phase2 := 0.0
 var motor_speed := 0.0      # 0..1
 var motor_on := false
 var motor_rough := 0.0      # 0..1 rumore di guasto
+var motor_boost := 0.0      # 0..1 SPINTA premuta: il motore urla di più
+var brake := 0.0            # 0..1 freni tirati: stridio
+var _boost_s := 0.0
+var _brake_s := 0.0
+var _phase3 := 0.0
+var _phase4 := 0.0
+var _hp := 0.0
 var enabled := true
 
 
@@ -70,13 +77,25 @@ func _process(_d: float) -> void:
 	var n := _gen_pb.get_frames_available()
 	var f1 := 70.0 + motor_speed * 520.0
 	for i in n:
-		_phase = fmod(_phase + f1 / RATE, 1.0)
-		_phase2 = fmod(_phase2 + f1 * 2.01 / RATE, 1.0)
+		_boost_s = lerpf(_boost_s, motor_boost, 0.0015)
+		_brake_s = lerpf(_brake_s, brake, 0.002)
+		var f := f1 * (1.0 + 0.12 * _boost_s)
+		_phase = fmod(_phase + f / RATE, 1.0)
+		_phase2 = fmod(_phase2 + f * 2.01 / RATE, 1.0)
 		var saw := _phase * 2.0 - 1.0
 		var sq := 1.0 if _phase2 < 0.5 else -1.0
 		var v := saw * 0.45 + sq * 0.15 + randf_range(-1.0, 1.0) * (0.05 + motor_rough * 0.35)
-		v *= 0.35 + motor_speed * 0.4
-		_gen_pb.push_frame(Vector2(v, v))
+		v *= 0.35 + motor_speed * 0.4 + _boost_s * 0.25
+		# con la SPINTA si sente anche il fischio degli ingranaggi
+		_phase3 = fmod(_phase3 + f * 3.0 / RATE, 1.0)
+		v += sin(_phase3 * TAU) * 0.18 * _boost_s * (0.4 + motor_speed)
+		# freni: stridio acuto che vibra, più un fruscio
+		if _brake_s > 0.01:
+			_phase4 = fmod(_phase4 + (2300.0 + 140.0 * sin(_phase * TAU)) / RATE, 1.0)
+			var nz := randf_range(-1.0, 1.0)
+			_hp = lerpf(_hp, nz, 0.5)
+			v += (sin(_phase4 * TAU) * 0.35 + (nz - _hp) * 0.4) * _brake_s
+		_gen_pb.push_frame(Vector2(v, v) * 0.9)
 
 
 static func _stream(name: String) -> AudioStreamWAV:

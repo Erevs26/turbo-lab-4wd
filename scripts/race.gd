@@ -12,6 +12,7 @@ const Mechanic = preload("res://scripts/mechanic.gd")
 const MechBuddy = preload("res://scripts/mech_buddy.gd")
 const Modes = preload("res://scripts/modes.gd")
 const Sfx = preload("res://scripts/sfx.gd")
+const BOT_BONUS := 10.0   # punti in più alle statistiche degli avversari
 
 const LAPS := 3
 const REWARDS := [300, 200, 120, 60]
@@ -128,6 +129,7 @@ func _spawn_cars() -> void:
 		else:
 			b = {"mounts": e["mounts"], "wires": []}
 			info = BL.compute(b, bot_circuit)
+			info = _stronger(info)
 			c.car_name = e["name"]
 			c.color = Color.html(e["color"])
 			c.personality = e["personality"]
@@ -148,6 +150,7 @@ func _spawn_cars() -> void:
 
 func _physics_process(delta: float) -> void:
 	msg_timer -= delta
+	_update_sound()
 	if msg_timer <= 0.0 and phase == 1:
 		msg_label.text = ""
 	if phase == 0:
@@ -336,21 +339,43 @@ func _update_view(_delta: float) -> void:
 ## Cosa c'è davanti al giocatore, scritto in modo semplice.
 func _sign_text() -> String:
 	if phase == 0:
-		return "SCORRI IL DITO ◄ ► PER CAMBIARE CORSIA  ·  TIFO! CARICA LA MOSSA"
+		return "TIENI PREMUTO SPINTA PER ANDARE  ·  SCORRI IL DITO ◄ ► PER CAMBIARE CORSIA"
 	if player.state != RaceCar.State.RUN or phase != 1:
 		return ""
 	var i := floori(player.idx)
-	if track.zone_at(i) == Track.Zone.CHANGER:
-		return "CAMBIO CORSIA: SCORRI IL DITO ◄ ►"
 	var look := int(player.v * 2.2 / Track.STEP) + 20
+	var sp: Dictionary = track.next_split(i, look * 3)
+	var split_txt := ""
+	if not sp.is_empty():
+		split_txt = "BIVIO: LA CORSIA %s FA UN'ALTRA STRADA" % ("DI DESTRA" if int(sp["lane"]) == 2 else "DI SINISTRA")
+	if track.zone_at(i) == Track.Zone.CHANGER:
+		return ("CAMBIO CORSIA ◄ ►  ·  " + split_txt) if split_txt != "" else "CAMBIO CORSIA: SCORRI IL DITO ◄ ►"
+	if track.zone_at(i) == Track.Zone.SWITCH:
+		return "SMISTATORE: TI CAMBIA CORSIA DA SOLO"
 	var ft: Dictionary = track.next_feature(i, look)
 	if not ft.is_empty():
 		if ft["type"] == Track.Zone.LOOP:
 			return "GIRO DELLA MORTE: ARRIVA VELOCE!"
 		return "PONTE: NÉ TROPPO PIANO, NÉ TROPPO FORTE"
 	for k in range(0, look, 3):
-		if track.cross[posmod(i + k, track.n)] == 1:
+		var j := posmod(i + k, track.n)
+		if track.cross[j] == 1:
 			return "INCROCIO: ATTENTO ALLE ALTRE MACCHINE"
+		if track.zones[j] == Track.Zone.SWITCH:
+			return "SMISTATORE IN ARRIVO"
+		match track.surf_at(player.lane, j):
+			Track.Surf.ICE:
+				return "GHIACCIO: CURVE CON CALMA!"
+			Track.Surf.SAND:
+				return "SABBIA: SI RALLENTA"
+			Track.Surf.ARROWS:
+				return "FRECCE TURBO!"
+		if track.bumpy[j] == 1:
+			return "DOSSI: NON TROPPO FORTE"
+		if track.banked[j] == 1:
+			return "PARABOLICA: QUI SI CURVA FORTE"
+	if split_txt != "":
+		return split_txt
 	var ch := track.next_zone(i, Track.Zone.CHANGER, look)
 	if ch >= 0:
 		return "CAMBIO CORSIA IN ARRIVO"
@@ -386,11 +411,11 @@ func _collisions() -> void:
 	var n := track.n
 	for a in cars.size():
 		var ca = cars[a]
-		if ca.state == RaceCar.State.OUT or ca.hop > 0.0:
+		if ca.state == RaceCar.State.OUT or ca.hop > 0.0 or ca.sw_h >= 8.0:
 			continue
 		for b in range(a + 1, cars.size()):
 			var cb = cars[b]
-			if cb.state == RaceCar.State.OUT or cb.hop > 0.0:
+			if cb.state == RaceCar.State.OUT or cb.hop > 0.0 or cb.sw_h >= 8.0:
 				continue
 			var gap: float = fposmod(cb.progress() - ca.progress() + n * 0.5, n) - n * 0.5
 			var lat: float = absf(ca.lateral() - cb.lateral())
@@ -565,6 +590,7 @@ func _build_hud() -> void:
 	sign_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sfx = Sfx.new()
 	add_child(sfx)
+	sfx.start_motor()
 
 	var quit := Button.new()
 	quit.theme = th
@@ -826,6 +852,13 @@ class Minimap extends Node2D:
 			pts.append(tr.center[k] * sc + off)
 		pts.append(pts[0])
 		draw_polyline(pts, Color(1, 1, 1, 0.8), 3.0)
+		for spl in tr.splits:
+			var sp_pts := PackedVector2Array()
+			var L: int = spl["lane"]
+			for m in range(0, posmod(spl["end"] - spl["start"], tr.n) + 1, 4):
+				sp_pts.append((tr.lanes[L][posmod(spl["start"] + m, tr.n)] as Vector2) * sc + off)
+			if sp_pts.size() > 1:
+				draw_polyline(sp_pts, Color(1, 0.85, 0.3, 0.9), 2.0)
 		for c in race.cars:
 			var p: Vector2 = tr.pos_at(c.lane, c.idx) * sc + off
 			draw_circle(p, 7.0 if c.is_player else 5.0, c.color)
@@ -833,3 +866,23 @@ class Minimap extends Node2D:
 				draw_arc(p, 8.0, 0, TAU, 16, Color.WHITE, 2.0)
 
 
+
+
+## Rumore del motore della propria macchina (sale con la velocità, urla con la SPINTA) e stridio dei freni.
+func _update_sound() -> void:
+	if sfx == null or player == null:
+		return
+	var running: bool = player.state == RaceCar.State.RUN or player.state == RaceCar.State.FINISHED
+	sfx.motor_speed = clampf(player.v / maxf(player.vmax * 1.17, 1.0), 0.0, 1.0) if running else 0.0
+	sfx.motor_boost = 1.0 if (player.boosting and phase == 1) else 0.0
+	sfx.brake = 1.0 if (player.braking and player.v > 40.0 and player.state == RaceCar.State.RUN) else 0.0
+	sfx.motor_rough = 0.6 if player.state == RaceCar.State.BROKEN else 0.0
+
+
+## Gli avversari sono un po' più forti dei loro pezzi: qualche punto in più di velocità, spunto, tenuta e stabilità.
+func _stronger(info: Dictionary) -> Dictionary:
+	var out := info.duplicate(true)
+	var st: Dictionary = out["stats"]
+	for k in ["top", "accel", "grip", "stab", "react"]:
+		st[k] = minf(100.0, float(st.get(k, 50.0)) + BOT_BONUS)
+	return out

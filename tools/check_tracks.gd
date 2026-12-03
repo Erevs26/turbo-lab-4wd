@@ -41,6 +41,25 @@ func _init() -> void:
 			vlen += t.seg_len(1.0, k)
 		print("%s %s: pianta %.0f px, percorso %.0f px, %d campioni, %s\n     incroci %s, ponti/giri %d, galleria %d campioni, zone %s, area %s" % [
 			"OK  " if ok else "FAIL", def["id"], t.length, vlen, t.n, t.closure_info, kinds, t.features.size(), tun, zc, mx - mn])
+		var extra := []
+		for sp in t.splits:
+			extra.append("bivio corsia %d @%d-%d (meglio: %s, %.2fs contro %.2fs)" % [sp["lane"], sp["start"], sp["end"], sp["best"], sp.get("t_split", 0.0), sp.get("t_main", 0.0)])
+		for sw in t.switches:
+			extra.append("smistatore @%d-%d verso %d" % [sw["start"], sw["end"], sw["dir"]])
+		var sc := {}
+		for L in 3:
+			for k in t.n:
+				if t.surf[L][k] != 0:
+					sc[t.surf[L][k]] = int(sc.get(t.surf[L][k], 0)) + 1
+		var nb := 0
+		var npar := 0
+		for k in t.n:
+			nb += t.bumpy[k]
+			npar += t.banked[k]
+		print("     %s, fondi %s, dossi %d, parabolica %d" % [extra, sc, nb, npar])
+		if t.splits.is_empty():
+			print("     ! nessun bivio")
+			fails += 1
 		for w in t.warnings:
 			print("     ! ", w)
 		if png != "":

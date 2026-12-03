@@ -282,6 +282,8 @@ static func debrief(car, place: int, total: int) -> String:
 		lines.append("La macchina ha perso la stabilità: non cambiare corsia due volte di fila e non sbattere contro i muri.")
 	elif int(ev.get("wall", 0)) >= 2:
 		lines.append("Hai sbattuto contro il muro %d volte: si cambia corsia solo nella zona arancione senza muri." % int(ev["wall"]))
+	if int(ev.get("bump", 0)) >= 2:
+		lines.append("Sui dossi andavi troppo forte e la macchina saltellava: lascia la SPINTA prima dei dossi, o monta gli smorzatori.")
 	if int(ev.get("crash", 0)) > 0:
 		lines.append("Scontro all'incrocio: quando vedi il cartello, guarda se arriva qualcuno e frena.")
 	if car.battery < 0.12 and car.finish_time > 0.0:

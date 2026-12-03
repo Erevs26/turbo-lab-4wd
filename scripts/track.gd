@@ -8,9 +8,25 @@ extends Node2D
 ## Dove il tracciato si incrocia con se stesso la pista lo trova da sola: def["cross"] dice per ogni
 ## incrocio (in ordine di percorso) se è "level" (incrocio a raso), "over" (il secondo passaggio
 ## passa sopra con un ponte) o "under" (il primo passaggio passa sopra).
+##
+## Oltre alle zone ci sono gli "strati", che si possono sovrapporre alle zone:
+## galleria, ghiaccio, sabbia, frecce turbo, dossi, parabolica e bivio.
+## [GHIACCIO/SABBIA/FRECCE, inizio, lunghezza, corsia] (corsia -1 o assente = tutte),
+## [BIVIO, inizio, lunghezza, corsia (0 o 2), distanza]: quella corsia si stacca e fa un altro percorso.
+## Lo smistatore è una zona [SWITCH, inizio, lunghezza, verso]: verso +1 = la corsia di sinistra
+## passa sopra le altre e finisce a destra, mentre le altre due scalano di una a sinistra.
 
-enum Zone { NONE, JUMP, CHANGER, UP, DOWN, BRIDGE, LOOP }
-const TUNNEL := 7  # nelle definizioni: galleria (solo grafica, si può sovrapporre alle altre zone)
+enum Zone { NONE, JUMP, CHANGER, UP, DOWN, BRIDGE, LOOP, SWITCH }
+# strati (nelle definizioni delle piste)
+const TUNNEL := 20
+const ICE := 21
+const SAND := 22
+const ARROWS := 23
+const BUMPS := 24
+const BANKED := 25
+const SPLIT := 26
+
+enum Surf { ROAD, ICE, SAND, ARROWS }
 
 const STEP := 6.0
 const LANE_OFFSETS := [-38.0, 0.0, 38.0]
@@ -28,6 +44,11 @@ const BANK_DEG := 14.0
 const LOOP_R := 80.0
 const LOOP_L := 300.0
 const LOOP_JOG := 190.0
+const SWITCH_H := 46.0      # altezza del ponticello dello smistatore
+const BUMP_H := 9.0         # altezza dei dossi
+const BUMP_EVERY := 15      # campioni tra un dosso e l'altro
+const BANK_PARA := 30.0     # inclinazione della parabolica (gradi)
+const SPLIT_RAMP := 0.3     # parte del bivio in cui la corsia si stacca (e poi rientra)
 
 # Tracciato di riserva (se build() non riceve una definizione)
 const SEGMENTS := [
@@ -46,7 +67,13 @@ var curv_sign := PackedFloat32Array()  # >0 curva a destra
 var zones := PackedByteArray()
 var tunnel := PackedByteArray()   # 1 = in galleria
 var cross := PackedByteArray()    # 1 = incrocio a raso (niente pareti, attenzione alle altre macchine)
-var crest := PackedByteArray()    # 1 = cima del ponte, 2 = cima del giro della morte
+var crest := PackedByteArray()    # 1 = cima del ponte, 2 = cima del giro della morte, 3 = cima di un dosso
+var surf: Array = []              # per corsia: PackedByteArray con Surf (asfalto, ghiaccio, sabbia, frecce)
+var banked := PackedByteArray()   # 1 = parabolica
+var bumpy := PackedByteArray()    # 1 = dossi
+var split_ex: Array = []          # per corsia: PackedFloat32Array, quanto la corsia si stacca di lato (bivio)
+var splits: Array = []            # {lane, start, end, dist, best ("split" o "main")}
+var switches: Array = []          # {start, end, dir}
 var n := 0
 var length := 0.0
 
@@ -149,10 +176,11 @@ func _trace(segs: Array) -> Dictionary:
 			for z in seg[zl_idx]:
 				var z0: float = z[1]
 				var zl: float = z[2]
-				if int(z[0]) == TUNNEL:
-					tun_iv.append([s0 + z0, s0 + z0 + zl])
+				var extra: Array = (z as Array).slice(3)
+				if int(z[0]) >= TUNNEL:
+					tun_iv.append([int(z[0]), s0 + z0, s0 + z0 + zl, extra])
 				else:
-					zone_iv.append([z[0], s0 + z0, s0 + z0 + zl])
+					zone_iv.append([z[0], s0 + z0, s0 + z0 + zl, extra])
 		s += seg_len
 	return {"raw": raw, "zones": zone_iv, "tunnels": tun_iv, "end": pos, "adj": adj, "loops": loops}
 
@@ -200,6 +228,24 @@ func _finish(zone_iv: Array, tun_iv: Array) -> void:
 	tunnel.resize(n)
 	cross.resize(n)
 	crest.resize(n)
+	banked.resize(n)
+	bumpy.resize(n)
+	surf.clear()
+	split_ex.clear()
+	for L in 3:
+		var sf := PackedByteArray()
+		sf.resize(n)
+		sf.fill(Surf.ROAD)
+		surf.append(sf)
+		var ex := PackedFloat32Array()
+		ex.resize(n)
+		ex.fill(0.0)
+		split_ex.append(ex)
+	banked.fill(0)
+	bumpy.fill(0)
+	splits.clear()
+	switches.clear()
+	var step := length / n
 	for k in n:
 		var t := (center[(k + 1) % n] - center[(k - 1 + n) % n]).normalized()
 		normals[k] = Vector2(-t.y, t.x)
@@ -207,7 +253,7 @@ func _finish(zone_iv: Array, tun_iv: Array) -> void:
 		var b := center[k]
 		var c := center[(k + 3) % n]
 		curv_sign[k] = signf((b - a).cross(c - b))
-		var sk := k * length / n
+		var sk := k * step
 		zones[k] = Zone.NONE
 		tunnel[k] = 0
 		cross[k] = 0
@@ -215,21 +261,59 @@ func _finish(zone_iv: Array, tun_iv: Array) -> void:
 		for iv in zone_iv:
 			if sk >= iv[1] and sk < iv[2]:
 				zones[k] = iv[0]
-		for iv in tun_iv:
-			if sk >= iv[0] and sk < iv[1]:
-				tunnel[k] = 1
+	# strati: galleria, fondo speciale, dossi, parabolica, bivio
+	for iv in tun_iv:
+		var k0 := ceili(iv[1] / step)
+		var k1 := ceili(iv[2] / step) - 1
+		var extra: Array = iv[3]
+		var lane_f: int = int(extra[0]) if extra.size() > 0 else -1
+		for kk in range(k0, k1 + 1):
+			var k := posmod(kk, n)
+			match int(iv[0]):
+				TUNNEL:
+					tunnel[k] = 1
+				ICE, SAND, ARROWS:
+					var sv: int = {ICE: Surf.ICE, SAND: Surf.SAND, ARROWS: Surf.ARROWS}[int(iv[0])]
+					for L in 3:
+						if lane_f < 0 or lane_f == L:
+							surf[L][k] = sv
+				BUMPS:
+					bumpy[k] = 1
+					if posmod(kk - k0, BUMP_EVERY) == BUMP_EVERY / 2:
+						crest[k] = 3
+				BANKED:
+					banked[k] = 1
+		if int(iv[0]) == SPLIT:
+			var sl: int = int(extra[0]) if extra.size() > 0 else 2
+			var dist: float = float(extra[1]) if extra.size() > 1 else 220.0
+			var side := -1.0 if sl == 0 else 1.0
+			for kk in range(k0, k1 + 1):
+				var p := float(kk - k0) / maxf(k1 - k0, 1)
+				var f := _smoother(clampf(p / SPLIT_RAMP, 0.0, 1.0)) * _smoother(clampf((1.0 - p) / SPLIT_RAMP, 0.0, 1.0))
+				split_ex[sl][posmod(kk, n)] = side * dist * f
+			splits.append({"lane": sl, "start": posmod(k0, n), "end": posmod(k1, n), "dist": dist, "best": "main"})
 	# nel giro della morte la pianta fa una piccola esse, ma non è una curva
 	for k in n:
 		if zones[k] == Zone.LOOP:
 			curv_sign[k] = 0.0
 			tunnel[k] = 0
+	for run in _runs(Zone.SWITCH):
+		var dir := 1
+		for iv in zone_iv:
+			if int(iv[0]) == Zone.SWITCH and iv.size() > 3 and (iv[3] as Array).size() > 0:
+				var k0 := ceili(iv[1] / step)
+				if posmod(k0 - run[0], n) < 3 or posmod(run[0] - k0, n) < 3:
+					dir = int(iv[3][0])
+		switches.append({"start": posmod(run[0], n), "end": posmod(run[1], n), "dir": dir})
 	_find_crossings()
 
-	for off in LANE_OFFSETS:
+	for L in 3:
+		var off: float = LANE_OFFSETS[L]
+		var ex: PackedFloat32Array = split_ex[L]
 		var pts := PackedVector2Array()
 		pts.resize(n)
 		for k in n:
-			pts[k] = center[k] + normals[k] * off
+			pts[k] = center[k] + normals[k] * (off + ex[k])
 		var segs := PackedFloat32Array()
 		segs.resize(n)
 		for k in n:
@@ -253,6 +337,7 @@ func _finish(zone_iv: Array, tun_iv: Array) -> void:
 		lane_radius.append(rad2)
 	_profile()
 	_frames()
+	_check_splits()
 	queue_redraw()
 
 
@@ -395,16 +480,18 @@ func _profile() -> void:
 	for run in _runs(Zone.BRIDGE):
 		var a: int = run[0]
 		var b: int = run[1]
+		# rampe lunghe al massimo 245 px: i ponti lunghi (sopraelevate) hanno un lungo tratto in piano
+		var rf := clampf(245.0 / maxf((b - a) * step, 1.0), 0.1, 0.38)
 		for k in range(a, b + 1):
 			var p := float(k - a) / maxf(b - a, 1)
 			var f := 1.0
-			if p < 0.38:
-				f = smoothstep(0.0, 0.38, p)
-			elif p > 0.62:
-				f = smoothstep(1.0, 0.62, p)
+			if p < rf:
+				f = smoothstep(0.0, rf, p)
+			elif p > 1.0 - rf:
+				f = smoothstep(1.0, 1.0 - rf, p)
 			raw[k % n] += BRIDGE_H * f
 		# si controlla la velocità appena finita la salita del ponte
-		var top := a + roundi(0.40 * (b - a))
+		var top := a + roundi((rf + 0.02) * (b - a))
 		crest[top % n] = 1
 		features.append({"type": Zone.BRIDGE, "start": a % n, "end": b % n, "top": top % n})
 	for run in _runs(Zone.LOOP):
@@ -431,15 +518,28 @@ func _profile() -> void:
 			var b: int = (run[1] + 1 + j) % n
 			hgt[a] = raw[a]
 			hgt[b] = raw[b]
+	# dossi: piccole gobbe una dietro l'altra (dopo lo smussamento, se no sparirebbero)
+	var run_k := 0
+	for k in n:
+		if bumpy[k] == 1:
+			var ph := float(posmod(run_k, BUMP_EVERY)) / BUMP_EVERY
+			hgt[k] += BUMP_H * pow(sin(PI * ph), 2.0)
+			run_k += 1
+		else:
+			run_k = 0
 	# curve sopraelevate: il lato interno più basso
 	var rawb := PackedFloat32Array()
 	rawb.resize(n)
 	for k in n:
 		var r := radius_at(1.0, k)
 		var amt := clampf(240.0 / maxf(r, 1.0), 0.0, 1.0)
-		if zones[k] != Zone.NONE or cross[k] == 1:
+		var deg := BANK_DEG
+		if banked[k] == 1:
+			amt = 1.0
+			deg = BANK_PARA
+		if zones[k] != Zone.NONE or cross[k] == 1 or _split_any(k):
 			amt = 0.0
-		rawb[k] = curv_sign[k] * deg_to_rad(BANK_DEG) * amt
+		rawb[k] = curv_sign[k] * deg_to_rad(deg) * amt
 	for k in n:
 		var acc := 0.0
 		for d in range(-8, 9):
@@ -497,7 +597,13 @@ func _frames() -> void:
 			var up := r.cross(t).normalized()
 			r3[k] = t.cross(up).normalized()
 			u3[k] = up
-		slope[k] = t.y
+		# pendenza vera della strada (senza il piccolo sollevamento delle curve sopraelevate)
+		if is_loop[k] == 1:
+			slope[k] = t.y
+		else:
+			var dh := hgt[(k + 1) % n] - hgt[(k - 1 + n) % n]
+			var ds := center[(k + 1) % n].distance_to(center[(k - 1 + n) % n])
+			slope[k] = dh / sqrt(dh * dh + ds * ds + 0.0001)
 		var flat := center[k].distance_to(center[(k + 1) % n])
 		stretch[k] = p3[k].distance_to(p3[(k + 1) % n]) / maxf(flat, 0.001)
 
@@ -533,12 +639,22 @@ func _circum_r(a: Vector2, b: Vector2, c: Vector2) -> float:
 
 # ---------------------------------------------------------------- interrogazioni
 
-func lane_offset(lane_f: float) -> float:
+## Spostamento laterale di una corsia (anche a metà tra due corsie); con idx conta anche il bivio.
+func lane_offset(lane_f: float, idx := -1.0) -> float:
 	var i0 := clampi(floori(lane_f), 0, 2)
 	var i1 := clampi(i0 + 1, 0, 2)
 	var off0: float = LANE_OFFSETS[i0]
 	var off1: float = LANE_OFFSETS[i1]
+	if idx >= 0.0 and not split_ex.is_empty():
+		off0 += _lerp_ex(i0, idx)
+		off1 += _lerp_ex(i1, idx)
 	return lerpf(off0, off1, lane_f - i0)
+
+
+func _lerp_ex(L: int, idx: float) -> float:
+	var ex: PackedFloat32Array = split_ex[L]
+	var i := posmod(floori(idx), n)
+	return lerpf(ex[i], ex[(i + 1) % n], idx - floorf(idx))
 
 
 func pos_at(lane_f: float, idx: float) -> Vector2:
@@ -547,7 +663,7 @@ func pos_at(lane_f: float, idx: float) -> Vector2:
 	var t := idx - floorf(idx)
 	var c := center[i].lerp(center[j], t)
 	var nr := normals[i].lerp(normals[j], t).normalized()
-	return c + nr * lane_offset(lane_f)
+	return c + nr * lane_offset(lane_f, idx)
 
 
 ## Punto 3D della pista (in pixel): idx lungo la pista, o = spostamento laterale.
@@ -601,6 +717,100 @@ func has_walls(i: int) -> bool:
 	return zones[ii] != Zone.CHANGER and cross[ii] == 0
 
 
+## Fondo della corsia nel campione i (asfalto, ghiaccio, sabbia, frecce turbo).
+func surf_at(lane_f: float, i: int) -> int:
+	if surf.is_empty():
+		return Surf.ROAD
+	return surf[clampi(roundi(lane_f), 0, 2)][posmod(i, n)]
+
+
+## Vero se nel campione i una corsia del bivio è staccata dalle altre.
+func _split_any(i: int) -> bool:
+	if split_ex.is_empty():
+		return false
+	var ii := posmod(i, n)
+	return absf(split_ex[0][ii]) > 0.01 or absf(split_ex[2][ii]) > 0.01
+
+
+## Lo smistatore che comincia nel campione i (o vuoto).
+func switch_at(i: int) -> Dictionary:
+	var ii := posmod(i, n)
+	for sw in switches:
+		if posmod(ii - sw["start"], n) <= posmod(sw["end"] - sw["start"], n):
+			return sw
+	return {}
+
+
+## Prossimo bivio entro max_k campioni: il bivio con "dist" (campioni) aggiunto, oppure vuoto.
+func next_split(i: int, max_k: int) -> Dictionary:
+	for sp in splits:
+		var d := posmod(sp["start"] - i, n)
+		if d <= max_k:
+			var out: Dictionary = sp.duplicate()
+			out["dist_k"] = d
+			return out
+	return {}
+
+
+## Lo smistatore: dove si trova lateralmente (in corsie) e quanto è alta una macchina a metà (p da 0 a 1).
+static func switch_lane(from: float, to: float, p: float, over: bool) -> float:
+	if over:
+		return lerpf(from, to, smoothstep(0.2, 0.8, p))
+	return lerpf(from, to, smoothstep(0.3, 0.7, p))
+
+
+static func switch_height(p: float) -> float:
+	return SWITCH_H * smoothstep(0.0, 0.3, p) * smoothstep(1.0, 0.7, p)
+
+
+static func _smoother(x: float) -> float:
+	return x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
+
+
+## Controlla che la corsia del bivio non tocchi altre parti della pista e trova il percorso migliore.
+func _check_splits() -> void:
+	for sp in splits:
+		var L: int = sp["lane"]
+		var a: int = sp["start"]
+		var len := posmod(sp["end"] - a, n)
+		var pts: PackedVector2Array = lanes[L]
+		for m in range(0, len + 1, 2):
+			var k := posmod(a + m, n)
+			for j in range(0, n, 2):
+				if absi(posmod(j - k + n / 2, n) - n / 2) < 120:
+					continue
+				if pts[k].distance_to(center[j]) < EDGE * 2.0 + 10.0:
+					warnings.append("il bivio al campione %d tocca la pista al campione %d" % [a, j])
+					break
+			if warnings.size() > 0 and str(warnings[-1]).begins_with("il bivio"):
+				break
+		# tempo stimato con una macchina media sulle due strade (corsia del bivio e corsia vicina)
+		var other := 1
+		var t_split := _route_time(L, a, len)
+		var t_main := _route_time(other, a, len)
+		sp["best"] = "split" if t_split < t_main else "main"
+		sp["t_split"] = t_split
+		sp["t_main"] = t_main
+
+
+func _route_time(L: int, a: int, len: int) -> float:
+	var t := 0.0
+	var segs: PackedFloat32Array = lane_seg[L]
+	var rad: PackedFloat32Array = lane_radius[L]
+	for m in len:
+		var k := posmod(a + m, n)
+		var v := 480.0
+		var lim := sqrt(945.0 * rad[k]) * (0.6 if surf[L][k] == Surf.ICE else 1.0)
+		v = minf(v, lim)
+		match surf[L][k]:
+			Surf.SAND:
+				v *= 0.7
+			Surf.ARROWS:
+				v *= 1.3
+		t += segs[k] * stretch[k] / maxf(v, 1.0)
+	return t
+
+
 ## Indice del primo campione di una zona dopo i (entro max_k campioni), oppure -1.
 func next_zone(i: int, zone: int, max_k: int) -> int:
 	for k in max_k:
@@ -613,7 +823,7 @@ func next_zone(i: int, zone: int, max_k: int) -> int:
 func next_feature(i: int, max_k: int) -> Dictionary:
 	for k in max_k:
 		var j := posmod(i + k, n)
-		if crest[j] != 0:
+		if crest[j] == 1 or crest[j] == 2:
 			var ii := posmod(i, n)
 			return {"type": Zone.BRIDGE if crest[j] == 1 else Zone.LOOP, "top": j, "dist": k,
 				"climb": p3[j].y - p3[ii].y}

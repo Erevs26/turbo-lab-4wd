@@ -7,7 +7,12 @@ const Track = preload("res://scripts/track.gd")
 enum State { RUN, OUT, FINISHED, BROKEN }
 
 const BRAKE_DECEL := 750.0
-const COAST_DECEL := 220.0
+const COAST_DECEL := 140.0
+const CRUISE := 0.6         # senza SPINTA il motore va al minimo: la macchina scende a questa frazione della velocità
+const SAND_K := 0.7          # sulla sabbia la macchina va più piano
+const ARROWS_K := 1.3        # sulle frecce turbo va più forte
+const ICE_K := 0.6           # sul ghiaccio le curve tengono molto meno
+const PARA_K := 1.35         # nella parabolica si può curvare più forte
 const GRAV := 520.0          # gravità del gioco (px/s²): rallenta in salita, spinge in discesa
 const MOTOR_K := 1.5
 const LOOP_MOTOR := 0.2
@@ -77,6 +82,13 @@ var braking := false      # per la grafica: luci di stop
 var accel_now := 0.0      # accelerazione dell'ultimo passo (px/s²), per l'assetto
 var _last_i := 0
 var stall_t := 0.0
+var sw_start := -1.0      # smistatore: progresso all'inizio (-1 = non ci sei)
+var sw_len := 1.0
+var sw_from := 0
+var sw_to := 0
+var sw_over := false     # vero se passi sopra il ponticello
+var sw_h := 0.0          # altezza sul ponticello (px)
+var brain_want := 1
 
 # Guasti ed effetti elettrici (dai consigli del meccanico)
 var fx: Dictionary = {}
@@ -136,7 +148,7 @@ func lane_int() -> int:
 
 
 func lateral() -> float:
-	return track.lane_offset(lane)
+	return track.lane_offset(lane, idx)
 
 
 # ---------------------------------------------------------------- limiti di ponti e giro della morte
@@ -148,6 +160,11 @@ func _special(st: String) -> bool:
 ## Sotto questa velocità in cima al ponte la macchina non ce la fa e cade.
 func bridge_lo() -> float:
 	return (60.0 + 0.25 * vmax) * (0.6 if _special("montagna") else 1.0)
+
+
+## Sul ghiaccio gli avversari tengono più margine (scivolare lì costa caro).
+func _ice_care(j: int) -> float:
+	return 0.9 if track.surf_at(lane, j) == Track.Surf.ICE else 1.0
 
 
 ## Sopra questa velocità in cima al ponte la macchina decolla e vola giù.
@@ -169,6 +186,21 @@ func _loop_g() -> float:
 ## Velocità con cui entrare nel giro della morte per arrivare in cima abbastanza veloci.
 func loop_entry() -> float:
 	return sqrt(loop_need() * loop_need() + 4.0 * GRAV * _loop_g() * Track.LOOP_R)
+
+
+## Quanto tiene la curva nel campione j: ghiaccio peggio, parabolica meglio.
+func curve_k(j: int) -> float:
+	var k := 1.0
+	if track.surf_at(lane, j) == Track.Surf.ICE:
+		k *= ICE_K
+	if track.banked[posmod(j, track.n)] == 1:
+		k *= PARA_K
+	return k
+
+
+## Sopra questa velocità i dossi fanno traballare.
+func bump_limit() -> float:
+	return stab_v * 0.85 * (1.6 if _special("montagna") else 1.0)
 
 
 func jump_limit() -> float:
@@ -293,9 +325,7 @@ func sim(dt: float, now: float, cars: Array) -> void:
 	var sag_lvl := 0.5 if float(fx.get("sag", 0.0)) > 1.0 else 0.3
 	var bf := 0.68 + 0.32 * clampf(battery / sag_lvl, 0.0, 1.0)
 	bf *= _faults(dt, boost)
-	var target := vmax * bf
-	if boost:
-		target *= 1.17
+	var target := vmax * bf * (1.17 if boost else CRUISE)
 	var sprint := _special("freccia")
 	if sprint:
 		target *= 1.25
@@ -303,6 +333,11 @@ func sim(dt: float, now: float, cars: Array) -> void:
 		target *= 1.1
 	if _in_slipstream(cars):
 		target *= 1.06
+	var sf := track.surf_at(lane, i)
+	if sf == Track.Surf.SAND:
+		target *= SAND_K
+	elif sf == Track.Surf.ARROWS:
+		target *= ARROWS_K
 	target = maxf(target, 1.0)
 
 	if airborne:
@@ -312,6 +347,8 @@ func sim(dt: float, now: float, cars: Array) -> void:
 	else:
 		# motore elettrico: spinge tanto da fermo e sempre meno avvicinandosi alla sua velocità
 		var a := acc * MOTOR_K * (1.3 if boost else 1.0) * (1.6 if sprint else 1.0)
+		if sf == Track.Surf.ARROWS:
+			a *= 1.6
 		if zone == Track.Zone.LOOP:
 			a *= LOOP_MOTOR   # in verticale le ruote spingono meno
 		elif zone == Track.Zone.BRIDGE and sl > 0.0:
@@ -328,7 +365,7 @@ func sim(dt: float, now: float, cars: Array) -> void:
 
 	# Batteria
 	if not _special("maratona"):
-		var use := draw_mult * (1.8 if boost else 1.0) * (0.35 + 0.65 * v / vmax)
+		var use := draw_mult * (1.5 if boost else 0.6) * (0.35 + 0.65 * v / vmax)
 		battery = maxf(0.0, battery - dt * use / capacity)
 
 	# In salita troppo piano: la macchina si ferma e torna giù
@@ -340,7 +377,7 @@ func sim(dt: float, now: float, cars: Array) -> void:
 	# Curve: oltre il limite la macchina slitta e può volare fuori
 	if not airborne:
 		var r := track.radius_at(lane, i)
-		var lim := sqrt(grip_k * r) * (1.0 - 0.25 * minf(wobble, 1.0))
+		var lim := sqrt(grip_k * r) * curve_k(i) * (1.0 - 0.25 * minf(wobble, 1.0))
 		if _special("artiglio"):
 			lim *= 1.6
 		var ex := v / lim - 1.0
@@ -382,14 +419,47 @@ func sim(dt: float, now: float, cars: Array) -> void:
 				if v < loop_need():
 					_course_out("Troppo piano nel giro della morte: sei caduto!", "out_loop", _feature_end(j))
 					return
+			elif cr == 3 and v > bump_limit():
+				# dosso preso troppo forte: la macchina saltella e traballa
+				wobble += 0.14 * wob_k
+				events["bump"] = int(events.get("bump", 0)) + 1
+				_bump_msg("Dossi: troppo veloce!")
 	_last_i = i
+
+	# Smistatore: ti porta in un'altra corsia da solo (la corsia di un lato passa sopra le altre)
+	if sw_start < 0.0 and zone == Track.Zone.SWITCH:
+		var sw := track.switch_at(i)
+		var into := posmod(i - int(sw.get("start", i)), track.n)
+		if not sw.is_empty() and into < 6:
+			lane_change_start = -1.0
+			lane_req = 0
+			var L := lane_int()
+			var dir: int = sw["dir"]
+			sw_from = L
+			if dir > 0:
+				sw_over = L == 0
+				sw_to = 2 if L == 0 else L - 1
+			else:
+				sw_over = L == 2
+				sw_to = 0 if L == 2 else L + 1
+			sw_start = progress() - into
+			sw_len = float(posmod(sw["end"] - sw["start"], track.n) + 1)
+	if sw_start >= 0.0:
+		var sp := clampf((progress() - sw_start) / sw_len, 0.0, 1.0)
+		lane = Track.switch_lane(float(sw_from), float(sw_to), sp, sw_over)
+		sw_h = Track.switch_height(sp) if sw_over else 0.0
+		if sp >= 1.0:
+			lane = float(sw_to)
+			lane_target = sw_to
+			sw_start = -1.0
+			sw_h = 0.0
 
 	# Cambio corsia
 	if lane_req != 0:
 		var dir := lane_req
 		lane_req = 0
 		var tl := lane_int() + dir
-		if lane_change_start >= 0.0:
+		if lane_change_start >= 0.0 and sw_start < 0.0:
 			# cambiare di nuovo mentre si sta già cambiando fa traballare tanto
 			wobble += 0.35 * wob_k
 			_bump_msg("Troppi cambi di corsia!")
@@ -418,9 +488,9 @@ func sim(dt: float, now: float, cars: Array) -> void:
 		return
 
 	# Macchina davanti nella stessa corsia: si resta dietro (la mossa del falco ci salta sopra)
-	if hop <= 0.0:
+	if hop <= 0.0 and sw_h < 8.0:
 		for c in cars:
-			if c == self or c.state == State.OUT or c.hop > 0.0:
+			if c == self or c.state == State.OUT or c.hop > 0.0 or c.sw_h >= 8.0:
 				continue
 			if absf(c.lateral() - lateral()) < CAR_W:
 				var gap: float = fposmod(c.progress() - progress() + track.n * 0.5, track.n) - track.n * 0.5
@@ -468,7 +538,7 @@ func risk() -> float:
 		var dd := maxf(dist, 0.0)
 		var rad := track.radius_at(lane, j)
 		if rad < 3000.0:
-			var lim := sqrt(grip_k * rad) * (1.0 - 0.25 * minf(wobble, 1.0))
+			var lim := sqrt(grip_k * rad) * curve_k(j) * (1.0 - 0.25 * minf(wobble, 1.0))
 			if _special("artiglio"):
 				lim *= 1.6
 			var reach := sqrt(lim * lim + 2.0 * BRAKE_DECEL * dd)
@@ -607,6 +677,8 @@ func _course_out(msg: String, ev: String, respawn := -1.0) -> void:
 	airborne = false
 	lane_change_start = -1.0
 	lane = lane_int()
+	sw_start = -1.0
+	sw_h = 0.0
 
 
 ## Rientra in pista dopo un'uscita, in un posto libero (o aspetta un attimo).
@@ -624,7 +696,7 @@ func _respawn(cars: Array) -> void:
 		for c in cars:
 			if c == self or c.state == State.OUT:
 				continue
-			if absf(c.lateral() - track.lane_offset(float(L))) < CAR_W:
+			if absf(c.lateral() - track.lane_offset(float(L), idx)) < CAR_W:
 				var gap: float = fposmod(c.progress() - progress() + track.n * 0.5, track.n) - track.n * 0.5
 				if absf(gap) < 14.0:
 					free = false
@@ -657,6 +729,7 @@ func think(now: float, cars: Array) -> void:
 	var want_brake := false
 	var curve_soon := false
 	var dist := -reaction
+	var v_eff := maxf(v + accel_now * (delay + 0.05), 0.0)   # velocità quando il comando arriva
 	for k in range(1, look + 1):
 		var j := i + k
 		dist += track.seg_len(lane, j - 1)
@@ -664,24 +737,38 @@ func think(now: float, cars: Array) -> void:
 			continue
 		var r := track.radius_at(lane, j)
 		if r < 3000.0:
-			var lim := sqrt(grip_k * r) * margin * (1.0 - 0.25 * minf(wobble, 1.0))
+			var lim := sqrt(grip_k * r) * curve_k(j) * _ice_care(j) * margin * (1.0 - 0.25 * minf(wobble, 1.0))
 			if _special("artiglio"):
 				lim *= 1.5
-			if lim < vmax * 1.2:
+			if v > lim * 0.92 or (lim < vmax * CRUISE * 1.1 and k < 40):
 				curve_soon = true
-			if v > lim and (v * v - lim * lim) / (2.0 * BRAKE_DECEL) >= dist:
+			if v_eff > lim and (v_eff * v_eff - lim * lim) / (2.0 * BRAKE_DECEL) >= dist:
 				want_brake = true
 				break
+		if track.crest[posmod(j, track.n)] == 3:
+			var bv := bump_limit() * margin
+			if v > bv * 0.95:
+				curve_soon = true
+			if v > bv and (v * v - bv * bv) / (2.0 * BRAKE_DECEL) >= dist:
+				want_brake = true
 		if track.zone_at(j) == Track.Zone.JUMP and not airborne:
 			var sv := jump_limit() * margin
-			curve_soon = true  # niente spinta prima di un salto
+			if v > sv * 0.95:
+				curve_soon = true  # niente spinta prima di un salto preso troppo forte
 			if v > sv and (v * v - sv * sv) / (2.0 * BRAKE_DECEL) >= dist:
 				want_brake = true
 			break
 	# In curva ora e oltre il limite: frena
 	var r_now := track.radius_at(lane, i)
-	if v > sqrt(grip_k * r_now) * margin * 1.02:
+	# (si guarda la velocità che avrà quando il comando arriva davvero alle ruote)
+	var vp := v + accel_now * (delay + 0.05)
+	if vp > sqrt(grip_k * r_now) * curve_k(i) * _ice_care(i) * margin * 1.0:
 		want_brake = true
+	# in curva vicino al limite: niente spinta (i comandi arrivano con un po' di ritardo)
+	var lim_now := sqrt(grip_k * r_now) * curve_k(i) * _ice_care(i) * margin
+	var vb := v + maxf(accel_now, 0.0) * (delay + 0.05)
+	if vb > sqrt(grip_k * r_now) * curve_k(i) * _ice_care(i) * margin * 0.85 or lim_now < vmax * CRUISE * 1.1:
+		curve_soon = true
 	# Ponti e giri della morte: né troppo piano né troppo forte
 	var need_speed := false
 	var ft := track.next_feature(i, 150)
@@ -703,30 +790,29 @@ func think(now: float, cars: Array) -> void:
 			if v < v_in_min * 1.05:
 				need_speed = true
 			want_brake = false
-	var reserve: float = {"aggressivo": 0.08, "prudente": 0.45, "tecnico": 0.25}[personality]
-	var boost := not want_brake and not curve_soon and battery > reserve and not airborne
+	# la SPINTA è l'acceleratore: si lascia solo per frenare, prima delle curve o per risparmiare batteria
+	var reserve: float = {"aggressivo": 0.0, "prudente": 0.25, "tecnico": 0.12}[personality]
+	var boost := not want_brake and not curve_soon and not airborne
+	if battery < reserve and v > vmax * 0.9:
+		boost = false
 	if need_speed and battery > 0.03 and not airborne:
 		boost = true
 	if personality == "prudente" and slip > 0.0 and not need_speed:
 		boost = false
 	push_input(now, boost, want_brake)
 
-	# Cambio corsia: una scelta per giro, solo dove non ci sono i muri
-	if track.zone_at(i) == Track.Zone.CHANGER and brain_lane_done != lap and lane_change_start < 0.0 and wobble < 0.4:
-		brain_lane_done = lap
-		var want := lane_int()
-		match personality:
-			"tecnico":
-				want = 2  # interna: strada più corta
-			"aggressivo":
-				want = 0  # esterna: curva più veloce
-			"prudente":
-				want = 1
-		if want != lane_int():
-			var dir := signi(want - lane_int())
-			if _lane_busy(lane_int() + dir, cars):
-				brain_lane_done = -1   # occupata: riprova tra poco
-			else:
+	# Cambio corsia: dove non ci sono i muri si sceglie la corsia (e prima di un bivio la strada)
+	if track.zone_at(i) == Track.Zone.CHANGER:
+		var cs := i
+		while track.zone_at(cs - 1) == Track.Zone.CHANGER and posmod(i - cs, track.n) < 400:
+			cs -= 1
+		var key := lap * 100000 + posmod(cs, track.n)
+		if brain_lane_done != key:
+			brain_lane_done = key
+			brain_want = _wanted_lane(i)
+		if brain_want != lane_int() and lane_change_start < 0.0 and wobble < 0.35:
+			var dir := signi(brain_want - lane_int())
+			if not _lane_busy(lane_int() + dir, cars):
 				request_lane(dir)
 
 	# Mossa speciale
@@ -744,6 +830,29 @@ func think(now: float, cars: Array) -> void:
 		if use:
 			use_special()
 
+
+
+## Corsia che un avversario vuole: prima di un bivio sceglie la strada (i più bravi quella migliore).
+func _wanted_lane(i: int) -> int:
+	var sp := track.next_split(i, 500)
+	if not sp.is_empty():
+		var split_lane: int = sp["lane"]
+		var main_lane := 1
+		var good := split_lane if sp["best"] == "split" else main_lane
+		var bad := main_lane if good == split_lane else split_lane
+		match personality:
+			"tecnico":
+				return good
+			"aggressivo":
+				return good if (lap + car_name.length()) % 3 != 0 else bad
+			_:
+				return good if lap % 2 == 0 else main_lane
+	match personality:
+		"tecnico":
+			return 2  # interna: strada più corta
+		"aggressivo":
+			return 0  # esterna: curva più veloce
+	return 1
 
 # ---------------------------------------------------------------- disegno (vista dall'alto, usata solo per le uscite)
 
@@ -763,7 +872,7 @@ func _lane_busy(L: int, cars: Array) -> bool:
 	for c in cars:
 		if c == self or c.state == State.OUT:
 			continue
-		if absf(c.lateral() - track.lane_offset(float(L))) < CAR_W:
+		if absf(c.lateral() - track.lane_offset(float(L), idx)) < CAR_W:
 			var gap: float = fposmod(c.progress() - progress() + track.n * 0.5, track.n) - track.n * 0.5
 			if absf(gap) < 12.0:
 				return true

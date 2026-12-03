@@ -45,14 +45,14 @@ Ogni modello ha le ombre dei dettagli "cotte" nei colori dei vertici (niente tex
 - `scripts/mechanic.gd`: Mastro Volt, il meccanico: consigli sui pezzi che non vanno d'accordo e commento dopo la gara
 - `scripts/mech_buddy.gd`: Mastro Volt a figura intera, disegnato e animato, con il fumetto
 - `scripts/part_info.gd`: spiegazioni semplici dei pezzi (pallini da 1 a 5)
-- `scripts/sfx.gd`: suoni dell'officina sintetizzati al volo (clic, avvitatore, ronzio del motore sul rullo)
+- `scripts/sfx.gd`: suoni sintetizzati al volo (clic, avvitatore, ronzio del motore sul rullo; in gara il motore che sale con la velocità e urla con la SPINTA, e lo stridio dei freni)
 - `tools/buddy_preview.gd`: anteprima delle pose di Mastro Volt
 - `scripts/mesh_kit.gd`, `scripts/part_models.gd`: modelli 3D generati dal codice
 - `scripts/body_shape.gd`: carrozzerie a guscio con parafanghi e passaruota
-- `scripts/track.gd`, `scripts/race_car.gd`, `scripts/race.gd`: gara (simulazione)
+- `scripts/track.gd`, `scripts/race_car.gd`, `scripts/race.gd`: gara (simulazione). Senza SPINTA la macchina rallenta fino alla velocità di crociera; sulla pista ci sono smistatori (la corsia di un lato passa sopra le altre), bivi (una corsia fa un'altra strada per circa 3 secondi), ghiaccio, sabbia, frecce turbo, dossi e parabolica
 - `scripts/race_view3d.gd`: pista 3D, ambiente all'aperto e telecamera da dietro
 - `scripts/bench_scene.gd`: banco da lavoro 3D dell'officina
-- `scripts/tracks.gd`: le 5 piste (tracciati e ambientazioni)
+- `scripts/tracks.gd`: le 5 piste (tracciati e ambientazioni); ognuna ha 2-3 cose che solo lei ha
 - `scripts/main_menu.gd`: menu a cubotti (Storia, Garage, Torneo, Partite amichevoli) con la macchina scelta che arriva nello showroom
 - `scripts/story.gd`, `scripts/cup.gd`, `scripts/modes.gd`: modalità Storia (5 capitoli) e Torneo (coppe di 3 gare a punti)
 - `scripts/garage.gd`: garage visto dall'alto; la macchina entra dal portone e si ferma sul ponte. Si tocca la macchina per i componenti, la cabina per vernice e livrea (adesivi messi dove si vuole), il gommista per cambiare mescola; nei parcheggi le altre 2 macchine
@@ -62,5 +62,6 @@ Ogni modello ha le ombre dei dettagli "cotte" nei colori dei vertici (niente tex
 - `scripts/track_select.gd`: scelta della pista o pista a sorpresa
 - `scripts/music.gd` e `audio/race_music.wav`: musica della gara (generata da `tools/make_music.gd`)
 - `tools/check_tracks.gd`: controlla ogni pista (si chiude, è lunga abbastanza, incroci, ponti, gallerie e giri della morte al posto giusto); con `-- --png=cartella` disegna le piste
-- `tools/test_race.gd`: prove della fisica di gara (muri e cambio corsia, stabilità, giro della morte e ponti troppo lenti o troppo veloci)
+- `tools/test_race.gd`: prove della fisica di gara (muri e cambio corsia, stabilità, giro della morte e ponti troppo lenti o troppo veloci, spinta, smistatore, bivio, sabbia, ghiaccio)
+- `tools/check_scenery.tscn`: controlla che nessun oggetto dello scenario stia sulla strada (serve la grafica: `godot --path . --resolution 320x200 res://tools/check_scenery.tscn`)
 - `tools/test_build.gd`: test automatico di montaggio e circuito

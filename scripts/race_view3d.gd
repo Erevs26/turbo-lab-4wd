@@ -117,19 +117,30 @@ func _track_mesh() -> void:
 		var zone := track.zones[k]
 		var crossing := track.cross[k] == 1
 		var curve := absf(track.curv_sign[k]) > 0.0 and track.radius_at(1.0, k) < 2000.0
-		# fondo delle corsie: asfalto, con le linee bianche dipinte ai bordi
+		# bordi di ogni corsia (nel bivio una corsia si stacca e ha i suoi bordi e le sue pareti)
+		var ea := _lane_edges(k)
+		var eb := _lane_edges(k1)
 		for L in 3:
-			var lo: float = Track.LANE_OFFSETS[L] - W * 0.5
-			var o0 := lo
-			var o1 := lo + W
-			if L == 0:
-				o0 = -edge
-			if L == 2:
-				o1 = edge
+			var lo: float = ea[L][2]
+			var o0: float = ea[L][0]
+			var o1: float = ea[L][1]
+			var lo_b: float = eb[L][2]
 			var col := asphalt
 			var lines := 1.0
+			match track.surf_at(L, k):
+				Track.Surf.ICE:
+					col = Color("cfe6f2") if (k / 5) % 2 == 0 else Color("bcdcec")
+					lines = 0.4
+				Track.Surf.SAND:
+					col = Color("d29c4e") if (k / 3) % 2 == 0 else Color("c08a3e")
+					lines = 0.0
+				Track.Surf.ARROWS:
+					col = Color("f2c12e") if (k / 3) % 3 == 0 else asphalt
 			if zone == Track.Zone.CHANGER:
 				col = Color("5a5f66") if (k / 4) % 2 == 0 else Color("c8661a")
+				lines = 0.0
+			if zone == Track.Zone.SWITCH:
+				col = Color("5a5f66") if (k / 4) % 2 == 0 else Color("2f6fd0")
 				lines = 0.0
 			if crossing:
 				col = Color("e8c021") if (k / 2) % 2 == 0 else Color("2a2c30")
@@ -144,25 +155,39 @@ func _track_mesh() -> void:
 				lines = 0.0
 			var u0 := (o0 - lo) / W
 			var u1 := (o1 - lo) / W
-			_quad_uv(road, _pt(k, o0), _pt(k, o1), _pt(k1, o1), _pt(k1, o0),
-				[Vector2(u0, d0), Vector2(u1, d0), Vector2(u1, dist), Vector2(u0, dist)], col, lines)
+			var ub0: float = (eb[L][0] - lo_b) / W
+			var ub1: float = (eb[L][1] - lo_b) / W
+			_quad_uv(road, _pt(k, o0), _pt(k, o1), _pt(k1, eb[L][1]), _pt(k1, eb[L][0]),
+				[Vector2(u0, d0), Vector2(u1, d0), Vector2(ub1, dist), Vector2(ub0, dist)], col, lines)
 		# spessore del fondo (più alto sui ponti e nel giro della morte)
 		var depth := 0.16 if (_hy(k) > 0.3 or zone == Track.Zone.LOOP) else 0.06
 		var side_col := Color("4a4f56") if depth < 0.1 else Color("c7ccd3")
-		for o in [-edge, edge]:
-			_quad(base, _pt(k, o), _pt(k1, o), _pt(k1, o, -depth), _pt(k, o, -depth), side_col)
-		_quad(base, _pt(k, -edge, -depth), _pt(k, edge, -depth), _pt(k1, edge, -depth), _pt(k1, -edge, -depth), Color("2c333b") if depth < 0.1 else Color("8f99a5"))
-		# pareti: esterne sempre (tranne all'incrocio), interne tranne sul cambio corsia; in curva bianche e rosse
-		var wl := []
+		for L in 3:
+			var a0: float = ea[L][0]
+			var a1: float = ea[L][1]
+			var b0: float = eb[L][0]
+			var b1: float = eb[L][1]
+			if ea[L][3]:
+				_quad(base, _pt(k, a0), _pt(k1, b0), _pt(k1, b0, -depth), _pt(k, a0, -depth), side_col)
+			if ea[L][4]:
+				_quad(base, _pt(k, a1), _pt(k1, b1), _pt(k1, b1, -depth), _pt(k, a1, -depth), side_col)
+			_quad(base, _pt(k, a0, -depth), _pt(k, a1, -depth), _pt(k1, b1, -depth), _pt(k1, b0, -depth), Color("2c333b") if depth < 0.1 else Color("8f99a5"))
+		# pareti: ai bordi sempre (tranne all'incrocio), tra le corsie tranne sul cambio corsia e sullo smistatore;
+		# in curva bianche e rosse
 		if not crossing:
-			wl = [-edge, edge]
-			if zone != Track.Zone.CHANGER:
-				wl += [-W * 0.5, W * 0.5]
-		for o in wl:
-			var wc := Color("f3f1ec")
-			if (curve or zone == Track.Zone.LOOP) and absf(o) > edge * 0.9 and (k / 3) % 2 == 0:
-				wc = Color("d52b2b")
-			_wall(walls, k, o, wc)
+			for L in 3:
+				for sd in [0, 1]:
+					var outer: bool = ea[L][3 + sd]
+					var oa: float = ea[L][sd]
+					var ob: float = eb[L][sd]
+					if not outer:
+						# parete in comune con la corsia vicina: la disegna una sola delle due
+						if sd == 0 or zone == Track.Zone.CHANGER or zone == Track.Zone.SWITCH:
+							continue
+					var wc := Color("f3f1ec")
+					if (curve or zone == Track.Zone.LOOP) and outer and (k / 3) % 2 == 0:
+						wc = Color("d52b2b")
+					_wall2(walls, k, oa, ob, wc)
 		if track.tunnel[k] == 1:
 			has_tunnel = true
 			_tunnel_piece(tun, glow, k)
@@ -239,6 +264,7 @@ func _track_mesh() -> void:
 		var mid := (e0 + e1) * 0.5
 		var beam := MK.box(self, Vector3(0.18, 0.18, e0.distance_to(e1) + 0.22), Vector3(mid.x, top_y, mid.z), Color("ff8a1f"), 0.4)
 		beam.look_at(Vector3(e1.x, top_y, e1.z), Vector3.UP)
+	_switch_bridges()
 	# bordo della buca del salto
 	for run in jump_runs:
 		var a := _pt(run[0], 0.0)
@@ -253,6 +279,62 @@ func _track_mesh() -> void:
 		pit.look_at_from_position(pit.position, Vector3(b.x, -0.035, b.z), Vector3.UP)
 		add_child(pit)
 
+
+
+## Smistatore: un ponticello porta la corsia di un lato sopra le altre fino al lato opposto.
+func _switch_bridges() -> void:
+	if track.switches.is_empty():
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var W: float = Track.LANE_W
+	var deck := Color("2f6fd0")
+	var top_col := Color("3a3d42")
+	for sw in track.switches:
+		var a: int = sw["start"]
+		var len := posmod(int(sw["end"]) - a, track.n) + 1
+		var from := 0.0 if int(sw["dir"]) > 0 else 2.0
+		var to := 2.0 - from
+		for m in len:
+			var p0 := float(m) / len
+			var p1 := float(m + 1) / len
+			var h0 := Track.switch_height(p0) * S
+			var h1 := Track.switch_height(p1) * S
+			if h0 < 0.02 and h1 < 0.02:
+				continue
+			var o0 := track.lane_offset(Track.switch_lane(from, to, p0, true))
+			var o1 := track.lane_offset(Track.switch_lane(from, to, p1, true))
+			var k := a + m
+			var l0 := _pt(k, o0 - W * 0.5 - 2.0, h0)
+			var r0 := _pt(k, o0 + W * 0.5 + 2.0, h0)
+			var l1 := _pt(k + 1, o1 - W * 0.5 - 2.0, h1)
+			var r1 := _pt(k + 1, o1 + W * 0.5 + 2.0, h1)
+			_quad(st, l0, r0, r1, l1, top_col)
+			var dn := Vector3(0, -0.07, 0)
+			_quad(st, l0 + dn, r0 + dn, r1 + dn, l1 + dn, deck)
+			_quad(st, l0, l1, l1 + dn, l0 + dn, deck)
+			_quad(st, r0, r1, r1 + dn, r0 + dn, deck)
+			# parapetti
+			var wh := Vector3(0, 0.28, 0)
+			_quad(st, l0, l1, l1 + wh, l0 + wh, Color("f3f1ec"))
+			_quad(st, r0, r1, r1 + wh, r0 + wh, Color("f3f1ec"))
+		# due pilastri ai lati, nel punto più alto
+		var km := a + len / 2
+		var hm := Track.switch_height(0.5) * S
+		for sd in [-1.0, 1.0]:
+			var p := _pt(km, sd * (Track.EDGE + 4.0))
+			MK.box(self, Vector3(0.16, hm + 0.1, 0.16), Vector3(p.x, p.y + (hm + 0.1) * 0.5, p.z), Color("d8dde3"), 0.3)
+		var e0 := _pt(km, -(Track.EDGE + 4.0), hm)
+		var e1 := _pt(km, Track.EDGE + 4.0, hm)
+		var beam := MK.box(self, Vector3(0.1, 0.1, e0.distance_to(e1)), (e0 + e1) * 0.5, deck, 0.3)
+		beam.look_at_from_position(beam.position, e1, Vector3.UP)
+	var m := StandardMaterial3D.new()
+	m.vertex_color_use_as_albedo = true
+	m.vertex_color_is_srgb = true
+	m.roughness = 0.6
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	st.generate_normals()
+	MK.mesh(self, st.commit(), Vector3.ZERO, m)
 
 ## Un pezzo di galleria: pareti e tetto dentro (cemento) e fuori (roccia o prato), con una striscia di luce.
 func _tunnel_piece(st: SurfaceTool, glow: SurfaceTool, k: int) -> void:
@@ -390,6 +472,40 @@ func _wall(st: SurfaceTool, k: int, o: float, col := Color("f4f1ea")) -> void:
 	_quad(st, a0 + ua, b0 + ub, b1 + ub, a1 + ua, col.lightened(0.05))
 
 
+## Bordi delle 3 corsie nel campione k: [sinistra, destra, sinistra senza margine, bordo esterno a sinistra?, a destra?].
+## Le corsie attaccate condividono il bordo; nel bivio la corsia staccata ha due bordi esterni.
+func _lane_edges(k: int) -> Array:
+	var kk := posmod(k, track.n)
+	var W: float = Track.LANE_W
+	var pad := Track.EDGE - W * 1.5
+	var offs: Array[float] = []
+	for L in 3:
+		offs.append(float(Track.LANE_OFFSETS[L]) + float(track.split_ex[L][kk]))
+	var out: Array = []
+	for L in 3:
+		var lo: float = offs[L] - W * 0.5
+		var hi: float = offs[L] + W * 0.5
+		var open_lo := L == 0 or offs[L] - offs[L - 1] > W + 0.5
+		var open_hi := L == 2 or offs[L + 1] - offs[L] > W + 0.5
+		out.append([lo - (pad if open_lo else 0.0), hi + (pad if open_hi else 0.0), lo, open_lo, open_hi])
+	return out
+
+
+## Parete che va dallo spostamento oa (campione k) a ob (campione k+1).
+func _wall2(st: SurfaceTool, k: int, oa: float, ob: float, col: Color) -> void:
+	var t := WALL_T / S * 0.5
+	var k1 := k + 1
+	var a0 := _pt(k, oa - t)
+	var a1 := _pt(k, oa + t)
+	var b0 := _pt(k1, ob - t)
+	var b1 := _pt(k1, ob + t)
+	var ua := track.u3[posmod(k, track.n)] * WALL_H
+	var ub := track.u3[posmod(k1, track.n)] * WALL_H
+	_quad(st, a0, b0, b0 + ub, a0 + ua, col)
+	_quad(st, a1, b1, b1 + ub, a1 + ua, col.darkened(0.06))
+	_quad(st, a0 + ua, b0 + ub, b1 + ub, a1 + ua, col.lightened(0.05))
+
+
 func _quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, col: Color) -> void:
 	for v in [a, b, c, a, c, d]:
 		st.set_color(col)
@@ -512,11 +628,7 @@ void fragment() {
 		var p := Vector2(rng.randf_range(c.x - size.x * spread, c.x + size.x * spread), rng.randf_range(c.y - size.y * spread, c.y + size.y * spread))
 		if th.get("sea", false) and p.y > c.y + size.y * 0.5 - 30.0 + 4.0:
 			continue
-		var ok := true
-		for k in range(0, track.n, 6):
-			if (track.center[k] * S).distance_to(p) < clear:
-				ok = false
-				break
+		var ok := _free(p, clear)
 		if ok:
 			for q in spots:
 				if city and Vector2(q.x, q.z).distance_to(p) < 5.5:
@@ -593,7 +705,7 @@ func _car_height(c, base: float) -> float:
 func update_view(cars: Array, player, delta: float) -> void:
 	for c in cars:
 		var holder: Node3D = car_nodes[c]
-		var o: float = track.lane_offset(c.lane) + float(c.nudge) * 16.0
+		var o: float = c.lateral() + float(c.nudge) * 16.0
 		var p3 := surface(c.idx, o)
 		var fwd := track.fwd_at(c.idx + 0.5)
 		var up := track.up_at(c.idx + 0.5)
@@ -613,7 +725,7 @@ func update_view(cars: Array, player, delta: float) -> void:
 				p3.y = _car_height(c, p3.y)
 				fwd = Vector3(fwd.x, fwd.y * 0.4, fwd.z).normalized()
 				up = Vector3.UP
-			p3 += up * float(c.hop) * S
+			p3 += up * (float(c.hop) + float(c.sw_h)) * S
 			b = Basis.looking_at(fwd, up)
 		holder.transform = Transform3D(b, p3)
 		_update_fx(c, holder, delta)
@@ -623,7 +735,7 @@ func update_view(cars: Array, player, delta: float) -> void:
 	var f: Vector3
 	var u: Vector3
 	if player.state != 1:
-		anchor = car_nodes[player].position - track.up_at(player.idx) * float(player.hop) * S * 0.6
+		anchor = car_nodes[player].position - track.up_at(player.idx) * (float(player.hop) + float(player.sw_h)) * S * 0.6
 		f = track.fwd_at(player.idx + 3.0)
 		u = track.up_at(player.idx + 2.0)
 		if player.airborne:
@@ -652,7 +764,7 @@ func update_view(cars: Array, player, delta: float) -> void:
 		while back < want:
 			bi -= 1.0
 			back += track.seg_len(player.lane, floori(bi))
-		var lat: float = track.lane_offset(player.lane) * 0.6
+		var lat: float = track.lane_offset(player.lane) * 0.6 + (track.lane_offset(player.lane, bi) - track.lane_offset(player.lane))
 		target = surface(bi, lat) + track.up_at(bi) * (1.15 if near_loop else 1.6)
 	if not _cam_init:
 		cam.position = target
@@ -709,8 +821,11 @@ var _samples: Array[Vector2] = []
 ## Vero se il punto (sul piano, in unità 3D) è ad almeno r dalla pista.
 func _free(p: Vector2, r: float) -> bool:
 	if _samples.is_empty():
-		for k in range(0, track.n, 3):
-			_samples.append(track.center[k] * S)
+		for k in range(0, track.n, 2):
+			_samples.append(Vector2(track.p3[k].x, track.p3[k].z) * S)
+			for L in [0, 2]:
+				if absf(track.split_ex[L][k]) > 1.0:
+					_samples.append((track.lanes[L][k] as Vector2) * S)
 	for s in _samples:
 		if s.distance_to(p) < r:
 			return false
@@ -771,21 +886,17 @@ func _start_gantry(edge_u: float) -> void:
 
 
 func _grandstand(edge_u: float, rng: RandomNumberGenerator) -> void:
-	# lungo il primo rettilineo, dal lato dove c'è spazio
-	var k0 := 40
-	var k1 := 130
+	# su un rettilineo il più vicino possibile al traguardo, dove tutta la tribuna sta fuori pista
+	var spot := _stand_spot(edge_u)
+	if spot.is_empty():
+		return
+	var k0: int = spot[0]
+	var k1: int = spot[1]
+	var side: float = spot[2]
 	var km := (k0 + k1) / 2
 	var fr := _frame(km)
 	var mid := _pt(km, 0.0)
-	var side := 0.0
-	for sd in [-1.0, 1.0]:
-		var test: Vector3 = Vector3(mid.x, 0, mid.z) + fr["n"] * sd * (edge_u + 3.5)
-		if _free(Vector2(test.x, test.z), edge_u + 2.5):
-			side = sd
-			break
-	if side == 0.0:
-		return
-	var length := track.center[k0].distance_to(track.center[k1]) * S
+	var length := track.center[k0 % track.n].distance_to(track.center[k1 % track.n]) * S
 	var g := Node3D.new()
 	g.position = Vector3(mid.x, 0, mid.z) + fr["n"] * side * (edge_u + 2.2)
 	# le file salgono allontanandosi dalla pista (+Z locale = verso l'esterno)
@@ -817,13 +928,53 @@ func _grandstand(edge_u: float, rng: RandomNumberGenerator) -> void:
 			i += 1
 
 
+## Cerca un rettilineo piano lungo 90 campioni con un lato libero per la tribuna: [k0, k1, lato].
+func _stand_spot(edge_u: float) -> Array:
+	var span := 90
+	var depth := 6 * 0.55 + 0.8
+	for off in range(0, track.n, 15):
+		for k0 in [posmod(40 + off, track.n), posmod(40 - off, track.n)]:
+			var k1: int = k0 + span
+			var ok := true
+			for k in range(k0, k1 + 1, 5):
+				var kk := posmod(k, track.n)
+				if track.radius_at(1.0, kk) < 4000.0 or track.zones[kk] != Track.Zone.NONE or track.cross[kk] != 0 or track.hgt[kk] > 1.0:
+					ok = false
+					break
+			if not ok:
+				continue
+			for sd in [-1.0, 1.0]:
+				var free := true
+				for k in range(k0, k1 + 1, 4):
+					var fr := _frame(k)
+					var base := _pt(posmod(k, track.n), 0.0)
+					for dd in [edge_u + 2.2, edge_u + 2.2 + depth * 0.5, edge_u + 2.2 + depth]:
+						var q: Vector3 = Vector3(base.x, 0, base.z) + fr["n"] * sd * dd
+						if not _free(Vector2(q.x, q.z), edge_u + 0.6):
+							free = false
+							break
+					if not free:
+						break
+				if free:
+					return [k0, k1, sd]
+	return []
+
+
+## Vero se vicino al campione k c'è un giro della morte (lì niente oggetti a bordo pista).
+func _near_loop(k: int) -> bool:
+	for d in range(-24, 25, 4):
+		if track.zones[posmod(k + d, track.n)] == Track.Zone.LOOP:
+			return true
+	return false
+
+
 func _boards(edge_u: float) -> void:
 	var xfs: Array[Transform3D] = []
 	var cols: Array[Color] = []
 	var palette := [Color("e53935"), Color("ffffff"), Color("1e88e5"), Color("fdd835"), Color("ff8a1f")]
 	var step := 5
 	for k in range(0, track.n, step):
-		if track.zones[k] == Track.Zone.JUMP:
+		if track.zones[k] == Track.Zone.JUMP or _near_loop(k):
 			continue
 		var fr := _frame(k)
 		for sd in [-1.0, 1.0]:
@@ -847,6 +998,8 @@ func _flags(edge_u: float) -> void:
 	var cols: Array[Color] = []
 	var palette := [Color("e53935"), Color("1e88e5"), Color("fdd835"), Color("43a047"), Color("ff8a1f")]
 	for k in range(10, track.n, 36):
+		if _near_loop(k):
+			continue
 		var fr := _frame(k)
 		for sd in [-1.0, 1.0]:
 			var p := _pt(k, sd * _edge_px())
@@ -875,7 +1028,7 @@ func _tire_stacks(edge_u: float) -> void:
 	var xfs: Array[Transform3D] = []
 	var cols: Array[Color] = []
 	for k in range(0, track.n, 4):
-		if absf(bank[k]) < deg_to_rad(BANK_DEG) * 0.5:
+		if absf(bank[k]) < deg_to_rad(BANK_DEG) * 0.5 or _near_loop(k):
 			continue
 		var sd := -signf(bank[k])  # lato esterno della curva
 		var fr := _frame(k)
@@ -925,7 +1078,13 @@ func _hills(center: Vector2, rng: RandomNumberGenerator) -> void:
 	for i in 26:
 		var a := TAU * i / 26.0 + rng.randf_range(-0.1, 0.1)
 		var s := rng.randf_range(18, 34)
-		var p := center + Vector2(cos(a) * (ext.x + 30.0), sin(a) * (ext.y + 30.0)) * rng.randf_range(1.0, 1.5)
+		var dir := Vector2(cos(a) * (ext.x + 30.0), sin(a) * (ext.y + 30.0))
+		var p := center + dir * rng.randf_range(1.0, 1.5)
+		# la collina non deve coprire la pista: la si allontana finché è libera
+		var tries := 0
+		while not _free(p, s + 2.5) and tries < 40:
+			p += dir.normalized() * 3.0
+			tries += 1
 		mm.multimesh.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(s, s * rng.randf_range(0.25, 0.45), s)), Vector3(p.x, -s * 0.1, p.y)))
 		mm.multimesh.set_instance_color(i, (th["hill"][0] as Color).lerp(th["hill"][1], rng.randf()))
 	# montagne lontane
@@ -1257,6 +1416,8 @@ func _lamps(edge_u: float) -> void:
 	var lights := 0
 	var every := 22
 	for k in range(6, track.n, every):
+		if _near_loop(k):
+			continue
 		var fr := _frame(k)
 		var sd := 1.0 if (k / every) % 2 == 0 else -1.0
 		var p := _pt(k, sd * _edge_px())

@@ -140,6 +140,7 @@ class TrackPreview extends Control:
 	var marks: Array = []    # [punto, colore]
 	var ground := Color("38732b")
 	var random := false
+	var split_lines: Array = []   # strade dei bivi
 
 	func setup(def: Dictionary) -> void:
 		if def["id"] == "random":
@@ -163,6 +164,14 @@ class TrackPreview extends Control:
 					marks.append([t.center[k], Color("f2f2f2")])
 				Track.Zone.LOOP:
 					marks.append([t.center[k], Color("ff3b30")])
+				Track.Zone.SWITCH:
+					marks.append([t.center[k], Color("2f6fd0")])
+		for sp in t.splits:
+			var line := PackedVector2Array()
+			var L: int = sp["lane"]
+			for m in range(0, posmod(sp["end"] - sp["start"], t.n) + 1, 3):
+				line.append(t.lanes[L][posmod(sp["start"] + m, t.n)])
+			split_lines.append(line)
 		marks.append([t.center[0], Color.WHITE])
 		t.free()
 
@@ -190,5 +199,10 @@ class TrackPreview extends Control:
 		line.append(line[0])
 		draw_polyline(line, Color(1, 1, 1, 0.95), 9.0, true)
 		draw_polyline(line, Color("3d4a5a"), 5.0, true)
+		for sl in split_lines:
+			var l2 := PackedVector2Array()
+			for p in sl:
+				l2.append(p * sc + off)
+			draw_polyline(l2, Color("ffd23f"), 3.0, true)
 		for m in marks:
 			draw_circle((m[0] as Vector2) * sc + off, 3.5, m[1])
