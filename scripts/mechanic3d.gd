@@ -13,6 +13,8 @@ var model: Node3D
 var anim: AnimationPlayer
 var cur := ""
 var speed := 1.1              # metri al secondo (scalati con il nodo)
+const STRIDE := 1.3           # metri percorsi in un ciclo della camminata (due passi) a velocità normale
+const WALK_CYCLE := 32.0 / 30.0
 var _target := Vector3.INF
 var _after := "idle"
 var _yaw_to := NAN
@@ -58,18 +60,23 @@ static func _polish(n: Node) -> void:
 					m.rim_enabled = true
 					m.rim = 0.25
 					m.rim_tint = 0.6
-				"metal":
+				"metal", "zip":
 					m.metallic = 0.9
 					m.roughness = 0.25
+				"hair", "mustache":
+					m.roughness = 0.95
+					m.metallic_specular = 0.2
 			m3.set_surface_override_material(i, m)
 
 
-func play(name: String, blend := 0.25) -> void:
+func play(name: String, blend := 0.3) -> void:
 	if name == cur:
 		return
 	cur = name
 	if anim and anim.has_animation(name):
-		anim.play(name, blend)
+		# la camminata va a tempo con la velocità: i piedi non scivolano sul pavimento
+		var spd := (speed / (STRIDE / WALK_CYCLE)) if name == "walk" else 1.0
+		anim.play(name, blend, spd)
 
 
 ## Cammina fino a p (coordinate del genitore) e poi fa l'animazione after.

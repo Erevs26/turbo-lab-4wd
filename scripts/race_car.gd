@@ -85,8 +85,6 @@ var out_respawn := -1.0
 var out_count := 0
 var finish_time := -1.0
 var last_msg := ""
-var cheer_cd := 0.0
-var cheer_count := 0
 var cross_cd := 0.0
 var boosting := false     # per la grafica: turbo acceso
 var braking := false      # per la grafica: luci di stop
@@ -283,16 +281,6 @@ func request_lane(dir: int) -> void:
 	lane_req = dir
 
 
-## Tifo: ogni tocco carica la mossa speciale. Vero se il tocco è stato contato.
-func cheer() -> bool:
-	if cheer_cd <= 0.0 and state == State.RUN and gauge < 1.0:
-		gauge = minf(1.0, gauge + 0.07)
-		cheer_cd = 0.18
-		cheer_count += 1
-		return true
-	return false
-
-
 func use_special() -> bool:
 	if gauge < 1.0 or state != State.RUN:
 		return false
@@ -316,7 +304,6 @@ func use_special() -> bool:
 # ---------------------------------------------------------------- simulazione
 
 func sim(dt: float, now: float, cars: Array) -> void:
-	cheer_cd -= dt
 	cross_cd -= dt
 	special_t = maxf(0.0, special_t - dt)
 	ghost_t = maxf(0.0, ghost_t - dt)
@@ -344,7 +331,7 @@ func sim(dt: float, now: float, cars: Array) -> void:
 		_advance(v * dt)
 		return
 
-	gauge = minf(1.0, gauge + dt * (0.012 if is_player and not use_brain else 0.022))
+	gauge = minf(1.0, gauge + dt * 0.022)
 	var cmd := _delayed_cmd(now)
 	var boost: bool = cmd[0] and battery > 0.02
 	var brake: bool = cmd[1]

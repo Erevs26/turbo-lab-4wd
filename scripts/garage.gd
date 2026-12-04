@@ -60,6 +60,7 @@ var tour_on := false
 var tour_look := Vector3.ZERO
 var tour_off := Vector3(0, 7.5, 4.5)
 var pending_mode := ""
+var _entering := false         # la macchina sta entrando dal portone: un tocco la fa arrivare subito
 
 # telecamera
 var cam_target := Vector3(-0.3, 0, 0.3)
@@ -272,6 +273,7 @@ func _spawn_cars() -> void:
 			else:
 				_drive(c, GP.route_enter(), "overview", 0.7)
 				_open_door()
+				_entering = true
 		else:
 			c["holder"].position = GP.BAYS[i]
 			c["heading"] = Vector3(0, 0, -1)
@@ -357,6 +359,7 @@ func _process(delta: float) -> void:
 			c["fx"].update(delta, 0.0, 0.0, 0.0, false, false, false, false, false)
 	_apply_headings(delta, false)
 	if mode == "moving" and not any_moving:
+		_entering = false
 		mode = pending_mode
 		_on_arrived()
 	_update_camera(delta)
@@ -442,6 +445,31 @@ func _active() -> Dictionary:
 
 func _car_pos(c: Dictionary) -> Vector3:
 	return (c["holder"] as Node3D).position
+
+
+## Non si aspetta l'entrata della macchina: al primo tocco (su un pulsante o sul garage) è già sul ponte.
+func _input(ev: InputEvent) -> void:
+	if _entering and ev is InputEventMouseButton and ev.pressed:
+		_finish_entry()
+
+
+func _finish_entry() -> void:
+	_entering = false
+	for c in cars:
+		if c == null or (c["segs"] as Array).is_empty():
+			continue
+		var last: Dictionary = (c["segs"] as Array).back()
+		var end := GP.pose(last["curve"], float(last["len"]), last["rev"])
+		var holder: Node3D = c["holder"]
+		holder.position = Vector3(end[0].x, holder.position.y, end[0].z)
+		c["heading"] = end[1]
+		c["segs"] = []
+		c["seg_t"] = 0.0
+		c["delay"] = 0.0
+	_apply_headings(0.0, true)
+	if mode == "moving":
+		mode = pending_mode
+		_on_arrived()
 
 
 func _on_arrived() -> void:
@@ -668,7 +696,7 @@ func _hover(pos: Vector2) -> void:
 
 
 func _tap(pos: Vector2) -> void:
-	if mode == "tires" or mode == "paint" or mode == "moving":
+	if mode == "tires" or mode == "paint" or (mode == "moving" and not _entering):
 		return
 	_close_popup()
 	var p := _ground(pos)
@@ -1284,7 +1312,7 @@ func _refresh_ui() -> void:
 	for sp in slot_pills:
 		(sp as SlotPill).queue_redraw()
 	work_chip.refresh()
-	var overview := mode == "overview"
+	var overview := mode == "overview" or _entering
 	bottom_bar.visible = overview
 	top_bar.visible = mode != "paint" and mode != "tires"
 	paint_panel.visible = mode == "paint"
@@ -1319,7 +1347,7 @@ func _go_race() -> void:
 		sfx.play("bad")
 		return
 	Game.save_game()
-	Game.go("res://scenes/track_select.tscn")
+	Game.go(Game.race_scene())
 
 
 ## Apre il PC dell'officina (catalogo) su una categoria.
@@ -1601,6 +1629,12 @@ func _wheel_mounts() -> Array:
 	return ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"]
 
 
+const GUN_TIP := Vector3(0, 0.057, -0.08)   # punta della bussola dell'avvitatore (il modello guarda verso -Z)
+
+
+## Cambio gomme come in un'officina vera: il cric alza la macchina, per ogni ruota l'avvitatore
+## si appoggia al mozzo lungo l'asse e svita (il corpo scalcia al contrario della bussola),
+## la ruota scorre fuori sul suo asse; poi le nuove entrano una alla volta e vengono avvitate.
 func _change_tires() -> void:
 	var c := _active()
 	if c.is_empty() or tire_busy:
@@ -1610,62 +1644,89 @@ func _change_tires() -> void:
 	var holder: Node3D = c["holder"]
 	var inner: Node3D = c["inner"]
 	var jack: Node3D = props["jack"]
-	var wrench: Node3D = props["wrench"]
+	var gun: Node3D = props["wrench"]
 	var jack_home := jack.position
-	var wrench_home := wrench.position
+	var gun_home := gun.transform
 	var mounts := _wheel_mounts()
 	var tw := create_tween()
-	# il cric va sotto la macchina e la solleva
-	tw.tween_property(jack, "position", holder.position + holder.basis * Vector3(0, 0, 0.9), 0.5).set_trans(Tween.TRANS_SINE)
-	tw.tween_property(holder, "position:y", 0.14, 0.4).set_trans(Tween.TRANS_SINE)
-	# per ogni ruota: avvitatore, la ruota vecchia esce
+	# il cric va sotto il muso e la solleva quanto basta perché le ruote non tocchino terra
+	tw.tween_property(jack, "position", holder.position + holder.basis * Vector3(0, 0, -0.9), 0.5).set_trans(Tween.TRANS_SINE)
+	tw.tween_property(holder, "position:y", 0.1, 0.45).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	await tw.finished
+	# smontaggio, una ruota alla volta
 	for m in mounts:
 		var wn := inner.get_node_or_null(m) as Node3D
 		if wn == null:
 			continue
+		await _gun_job(gun, inner, wn, false)
 		var side := signf(wn.position.x)
-		var wpos := holder.global_transform * (wn.position + Vector3(side * 0.35, 0, 0))
-		tw.tween_property(wrench, "global_position", wpos + Vector3(0, 0.02, 0), 0.3).set_trans(Tween.TRANS_SINE)
-		tw.tween_callback(func(): sfx.play("drill"))
-		tw.parallel().tween_property(wrench, "rotation:z", wrench.rotation.z + TAU * 2.0, 0.35)
-		tw.tween_property(wn, "position:x", wn.position.x + side * 0.7, 0.25).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
-		tw.parallel().tween_property(wn, "scale", Vector3.ONE * 0.6, 0.25)
-	# montaggio delle gomme nuove
-	tw.tween_callback(func():
-		for m2 in mounts:
-			BL.do_mount(Game.build, m2, tire_pick)
-		Game.save_game()
-		_rebuild_car(c)
-		for m3 in mounts:
-			var nw := inner.get_node_or_null(m3) as Node3D
-			if nw:
-				var s2 := signf(nw.position.x)
-				nw.set_meta("home_x", nw.position.x)
-				nw.position.x += s2 * 0.7
-				nw.scale = Vector3.ONE * 0.6)
-	for m in mounts:
-		tw.tween_callback(func():
-			var nw2 := inner.get_node_or_null(m) as Node3D
-			if nw2 == null:
-				return
-			sfx.play("drill")
-			var t2 := create_tween()
-			t2.tween_property(nw2, "position:x", float(nw2.get_meta("home_x", nw2.position.x)), 0.28).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-			t2.parallel().tween_property(nw2, "scale", Vector3.ONE, 0.28)
-			var hp := holder.global_transform * Vector3(float(nw2.get_meta("home_x", 0.0)) + signf(float(nw2.get_meta("home_x", 0.0))) * 0.35, nw2.position.y, nw2.position.z)
-			var t3 := create_tween()
-			t3.tween_property(wrench, "global_position", hp, 0.2)
-			t3.parallel().tween_property(wrench, "rotation:z", wrench.rotation.z - TAU * 2.0, 0.3))
-		tw.tween_interval(0.4)
+		var off := create_tween()
+		off.tween_property(wn, "position:x", wn.position.x + side * 0.28, 0.35).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		off.tween_callback(wn.hide)
+		await off.finished
+	# le gomme nuove: montate sul modello, nascoste e pronte fuori dal loro asse
+	for m2 in mounts:
+		BL.do_mount(Game.build, m2, tire_pick)
+	Game.save_game()
+	_rebuild_car(c)
+	for m3 in mounts:
+		var nw := inner.get_node_or_null(m3) as Node3D
+		if nw:
+			nw.set_meta("home_x", nw.position.x)
+			nw.position.x += signf(nw.position.x) * 0.28
+			nw.hide()
+	for m4 in mounts:
+		var nw2 := inner.get_node_or_null(m4) as Node3D
+		if nw2 == null:
+			continue
+		nw2.show()
+		var on := create_tween()
+		on.tween_property(nw2, "position:x", float(nw2.get_meta("home_x")), 0.35).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+		await on.finished
+		await _gun_job(gun, inner, nw2, true)
 	# giù dal cric, attrezzi a posto
-	tw.tween_property(holder, "position:y", 0.0, 0.35).set_trans(Tween.TRANS_SINE)
-	tw.tween_property(wrench, "position", wrench_home, 0.4).set_trans(Tween.TRANS_SINE)
-	tw.parallel().tween_property(jack, "position", jack_home, 0.5).set_trans(Tween.TRANS_SINE)
-	tw.tween_callback(func():
-		tire_busy = false
-		sfx.play("ok")
-		_toast("Gomme montate!")
-		_refresh_ui())
+	var end := create_tween()
+	end.tween_property(gun, "transform", gun_home, 0.45).set_trans(Tween.TRANS_SINE)
+	end.parallel().tween_property(holder, "position:y", 0.0, 0.4).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+	end.tween_property(jack, "position", jack_home, 0.5).set_trans(Tween.TRANS_SINE)
+	await end.finished
+	tire_busy = false
+	sfx.play("ok")
+	_toast("Gomme montate!")
+	_refresh_ui()
+
+
+## Posa dell'avvitatore puntato sul mozzo della ruota, con la punta a "gap" dalla faccia esterna.
+func _gun_pose(gun: Node3D, inner: Node3D, wn: Node3D, gap: float, kick := 0.0) -> Transform3D:
+	var side := signf(wn.position.x)
+	var outward := (inner.global_basis.x * side).normalized()
+	var face := wn.global_position + outward * 0.045
+	var b := Basis.looking_at(-outward, Vector3.UP)          # la bussola entra nel mozzo
+	b = Basis(outward, kick) * b                             # contraccolpo attorno all'asse della ruota
+	var tip := face + outward * gap
+	var g := Transform3D(b, tip - b * GUN_TIP)
+	return (gun.get_parent() as Node3D).global_transform.affine_inverse() * g
+
+
+## L'avvitatore arriva di fianco alla ruota, si appoggia, lavora qualche colpo e si stacca.
+## Svitando il corpo scalcia in un verso, avvitando nell'altro.
+func _gun_job(gun: Node3D, inner: Node3D, wn: Node3D, tighten: bool) -> void:
+	var tw := create_tween()
+	var near := _gun_pose(gun, inner, wn, 0.16)
+	if gun.transform.origin.distance_to(near.origin) > 0.4:
+		# da lontano passa sopra la macchina, non attraverso
+		var over := near
+		over.origin += Vector3(0, 0.55, 0)
+		tw.tween_property(gun, "transform", over, 0.4).set_trans(Tween.TRANS_SINE)
+	tw.tween_property(gun, "transform", near, 0.32).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	tw.tween_property(gun, "transform", _gun_pose(gun, inner, wn, 0.0), 0.14).set_trans(Tween.TRANS_SINE)
+	tw.tween_callback(func(): sfx.play("drill"))
+	var dir := -1.0 if tighten else 1.0
+	tw.tween_method(func(k: float):
+		var hit := absf(sin(k * PI * 9.0)) * 0.09 * (1.0 - k * 0.5)
+		gun.transform = _gun_pose(gun, inner, wn, 0.0, dir * hit), 0.0, 1.0, 0.55)
+	tw.tween_property(gun, "transform", _gun_pose(gun, inner, wn, 0.16), 0.2).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+	await tw.finished
 
 
 # ================================================================ controlli disegnati

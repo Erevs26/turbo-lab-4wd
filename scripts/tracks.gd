@@ -217,10 +217,30 @@ static func theme_of(track_def: Dictionary) -> Dictionary:
 	return th
 
 
-## Pista scelta: quella selezionata oppure una a caso.
+## Una pista si apre quando arrivi al suo capitolo della Storia (la prima è sempre aperta).
+static func unlocked(id: String) -> bool:
+	if id == "random":
+		return true
+	var STORY: Array = load("res://scripts/modes.gd").STORY
+	for i in STORY.size():
+		if STORY[i]["track"] == id:
+			return i <= Game.story_done
+	return true
+
+
+static func unlocked_ids() -> Array:
+	var out := []
+	for t in TRACKS:
+		if unlocked(t["id"]):
+			out.append(t["id"])
+	return out
+
+
+## Pista scelta: quella selezionata oppure una a caso (tra quelle già aperte).
 static func pick(choice: String) -> String:
-	if choice == "random" or choice == "":
-		return TRACKS[randi() % TRACKS.size()]["id"]
+	if choice == "random" or choice == "" or not unlocked(choice):
+		var ids := unlocked_ids()
+		return ids[randi() % ids.size()] if not ids.is_empty() else TRACKS[0]["id"]
 	return get_track(choice)["id"]
 
 

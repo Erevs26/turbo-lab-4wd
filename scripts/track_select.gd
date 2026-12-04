@@ -53,8 +53,32 @@ func _ready() -> void:
 	root.add_child(grid)
 	for def in Tracks.TRACKS:
 		_card(grid, def)
-	_card(grid, {"id": "random", "name": "Pista a sorpresa", "desc": "Una delle 5 piste scelta a caso: prepara una macchina che vada bene ovunque."})
+	_card(grid, {"id": "random", "name": "Pista a sorpresa", "desc": "Una delle piste che hai già aperto, scelta a caso: prepara una macchina che vada bene ovunque."})
+	if not Tracks.unlocked(Game.track_choice):
+		Game.track_choice = "random"
 	_refresh()
+
+
+func _toast(msg: String) -> void:
+	var l := Label.new()
+	l.text = msg
+	l.add_theme_font_size_override("font_size", 20)
+	l.add_theme_color_override("font_color", Color.WHITE)
+	var p := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.1, 0.12, 0.16, 0.92)
+	sb.set_corner_radius_all(14)
+	sb.set_content_margin_all(14)
+	p.add_theme_stylebox_override("panel", sb)
+	p.add_child(l)
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(p)
+	await get_tree().process_frame
+	p.position = Vector2((size.x - p.size.x) * 0.5, size.y - p.size.y - 30)
+	var tw := create_tween()
+	tw.tween_interval(2.0)
+	tw.tween_property(p, "modulate:a", 0.0, 0.3)
+	tw.tween_callback(p.queue_free)
 
 
 func _card(parent: Control, def: Dictionary) -> void:
@@ -66,7 +90,12 @@ func _card(parent: Control, def: Dictionary) -> void:
 	b.custom_minimum_size = Vector2(0, 250)
 	parent.add_child(b)
 	var id: String = def["id"]
+	var open: bool = Tracks.unlocked(id)
 	b.pressed.connect(func():
+		if not open:
+			b.set_pressed_no_signal(false)
+			_toast("Questa pista si apre andando avanti nella Storia")
+			return
 		Game.track_choice = id
 		Game.save_game()
 		_refresh())
@@ -96,6 +125,13 @@ func _card(parent: Control, def: Dictionary) -> void:
 	d.add_theme_color_override("font_color", MUTED)
 	d.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	v.add_child(d)
+	if not open:
+		prev.modulate = Color(0.45, 0.45, 0.5)
+		d.text = "Bloccata: si apre nella Storia, al capitolo di questa pista."
+		var lock := LockBadge.new()
+		lock.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lock.set_anchors_preset(Control.PRESET_FULL_RECT)
+		b.add_child(lock)
 	cards[id] = {"button": b, "name": name_l, "desc": d}
 
 
@@ -219,6 +255,16 @@ func _back_btn(cb: Callable) -> Button:
 	b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	b.pressed.connect(cb)
 	return b
+
+
+## Lucchetto sopra una pista ancora chiusa.
+class LockBadge extends Control:
+	func _draw() -> void:
+		var c := Vector2(size.x * 0.5, size.y * 0.36)
+		draw_circle(c, 34, Color(0, 0, 0, 0.55))
+		draw_arc(c + Vector2(0, -8), 11, PI, TAU, 16, Color.WHITE, 5, true)
+		draw_rect(Rect2(c + Vector2(-16, -8), Vector2(32, 24)), Color("ffd23f"))
+		draw_circle(c + Vector2(0, 3), 3.5, Color("1f2d3d"))
 
 
 ## Disegno dall'alto della pista con i colori della sua ambientazione.

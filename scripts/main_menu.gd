@@ -15,7 +15,8 @@ const Overlay = preload("res://scripts/tutorial_overlay.gd")
 const Ranked = preload("res://scripts/ranked.gd")
 const Challenges = preload("res://scripts/challenges.gd")
 const CoinBadge = preload("res://scripts/coin_badge.gd")
-const VERSION := "Prototipo 0.10"
+const News = preload("res://scripts/news.gd")
+const VERSION := "Versione " + News.VERSION
 const SPIN_SPEED := 0.35       # giri automatici sulla pedana (radianti al secondo)
 const PAD_R := 1.5
 
@@ -512,6 +513,13 @@ void fragment() {
 	coins.amount = Game.credits
 	coins.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	bar.add_child(coins)
+	var nb := UI.IconButton.new("news", 58)
+	nb.tooltip_text = "Novità e correzioni"
+	nb.badge = News.unread()
+	nb.pressed.connect(func():
+		nb.badge = false
+		_open_news())
+	bar.add_child(nb)
 	var st := UI.IconButton.new("gear", 58)
 	st.tooltip_text = "Impostazioni"
 	st.pressed.connect(_open_settings)
@@ -520,6 +528,8 @@ void fragment() {
 	bar.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	if OS.get_cmdline_user_args().has("--settings"):
 		_open_settings.call_deferred()
+	if OS.get_cmdline_user_args().has("--news"):
+		_open_news.call_deferred()
 	# foto di prova di un'altra macchina: -- --car=2
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--car="):
@@ -588,6 +598,104 @@ func _build_selector() -> void:
 		d.pressed.connect(func(): _select_car(i))
 		dh.add_child(d)
 		dots.append(d)
+
+
+## Novità (megafono): ogni versione con cosa è nuovo, migliorato, corretto o tolto.
+func _open_news() -> void:
+	Game.news_seen = News.VERSION
+	Game.save_game()
+	var veil := ColorRect.new()
+	veil.color = Color(0, 0, 0, 0.65)
+	veil.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(veil)
+	var mid := CenterContainer.new()
+	mid.set_anchors_preset(Control.PRESET_FULL_RECT)
+	veil.add_child(mid)
+	var p := PanelContainer.new()
+	var psb := Game._box(Color("141d28"), 20, 30)
+	psb.border_color = Color(1, 1, 1, 0.08)
+	psb.set_border_width_all(1)
+	psb.content_margin_top = 22
+	psb.content_margin_bottom = 20
+	p.add_theme_stylebox_override("panel", psb)
+	mid.add_child(p)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 14)
+	p.add_child(v)
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 14)
+	v.add_child(head)
+	var ic := UI.IconButton.new("news", 46)
+	ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	head.add_child(ic)
+	var t1 := Label.new()
+	t1.text = "NOVITÀ"
+	t1.add_theme_font_size_override("font_size", 30)
+	t1.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(t1)
+	var close := UI.IconButton.new("close", 46)
+	close.tooltip_text = "Chiudi"
+	close.pressed.connect(veil.queue_free)
+	head.add_child(close)
+	var sc := ScrollContainer.new()
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var vs := get_viewport_rect().size
+	sc.custom_minimum_size = Vector2(minf(820.0, vs.x - 120.0), minf(520.0, vs.y - 170.0))
+	v.add_child(sc)
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.add_theme_constant_override("separation", 18)
+	sc.add_child(list)
+	for ver in News.NEWS:
+		var card := PanelContainer.new()
+		var csb := Game._box(Color("1b2735"), 14, 18)
+		csb.content_margin_top = 12
+		csb.content_margin_bottom = 14
+		if ver["v"] == News.VERSION:
+			csb.border_color = Color("ff8a1f")
+			csb.set_border_width_all(2)
+		card.add_theme_stylebox_override("panel", csb)
+		list.add_child(card)
+		var cv := VBoxContainer.new()
+		cv.add_theme_constant_override("separation", 8)
+		card.add_child(cv)
+		var vh := HBoxContainer.new()
+		cv.add_child(vh)
+		var vl := Label.new()
+		vl.text = "Versione " + str(ver["v"]) + ("   ·   ULTIMA" if ver["v"] == News.VERSION else "")
+		vl.add_theme_font_size_override("font_size", 22)
+		vl.add_theme_color_override("font_color", Color("ffd23f") if ver["v"] == News.VERSION else Color.WHITE)
+		vl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		vh.add_child(vl)
+		var dl := Label.new()
+		dl.text = str(ver["date"])
+		dl.add_theme_font_size_override("font_size", 15)
+		dl.add_theme_color_override("font_color", Color(1, 1, 1, 0.5))
+		vh.add_child(dl)
+		for it in ver["items"]:
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 12)
+			cv.add_child(row)
+			var k: Array = News.KINDS.get(it[0], News.KINDS["nuovo"])
+			var tag := Label.new()
+			tag.text = k[0]
+			tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			tag.custom_minimum_size = Vector2(118, 0)
+			tag.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+			tag.add_theme_font_size_override("font_size", 13)
+			tag.add_theme_color_override("font_color", Color.WHITE)
+			var tsb := Game._box(k[1], 8, 4)
+			tsb.content_margin_top = 3
+			tsb.content_margin_bottom = 3
+			tag.add_theme_stylebox_override("normal", tsb)
+			row.add_child(tag)
+			var tl := Label.new()
+			tl.text = it[1]
+			tl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			tl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			tl.add_theme_font_size_override("font_size", 17)
+			tl.add_theme_color_override("font_color", Color(1, 1, 1, 0.88))
+			row.add_child(tl)
 
 
 ## Impostazioni: audio (acceso/spento e volume), grafica e versione del gioco.

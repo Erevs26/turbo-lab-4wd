@@ -9,7 +9,10 @@ corpo unito (ogni forma sa a quale osso appartiene). Ombre dei dettagli cotte ne
 Coordinate di Blender: z su, il personaggio guarda -y, la sua sinistra è +x. Altezza 1,74 m.
 
 Ossa: hips, spine, chest, neck, head, jaw, lid.L/R (palpebre), brow.L/R (sopracciglia),
-shoulder.L/R, upper_arm.L/R, forearm.L/R, hand.L/R, thigh.L/R, shin.L/R, foot.L/R.
+shoulder.L/R, upper_arm.L/R, forearm.L/R, hand.L/R, index.L/R, fingers.L/R, thumb.L/R (dita),
+thigh.L/R, shin.L/R, foot.L/R.
+Le animazioni sono funzioni del tempo (respiro, peso che passa da un piede all'altro, gesti con
+movimenti sfalsati) campionate fitte e chiuse ad anello; le mani raggiungono mento e testa con l'IK.
 Animazioni (azioni): idle, talk, wave, point, present, sad, happy, think, walk, thumbs.
 Un modello fatto a mano da un artista può prendere il posto di questo: stesso file, stesse animazioni.
 """
@@ -71,6 +74,8 @@ MATS = {
     "bolt": (lin("ffd23f"), 0.0, 0.4),
     "metal": (lin("c8ccd2"), 1.0, 0.25),
     "rag": (lin("d63a2f"), 0.0, 0.95),
+    "zip": (lin("9aa3ad"), 0.8, 0.35),
+    "stitch": (lin("e9b54a"), 0.0, 0.8),
 }
 
 
@@ -265,7 +270,7 @@ def J(s):
 
 EYE = {s: V((s * 0.032, -0.071, 1.676)) for s in (1, -1)}
 HP = V((0, 0.008, 1.585))      # perno per ingrandire la testa
-HS = 1.1
+HS = 1.04
 
 
 def hs(v):
@@ -334,7 +339,7 @@ def build_body():
                                        (k.lerp(a, 0.75), 0.06, 0.063, W(sn)),
                                        (a + V((0, 0, 0.07)), 0.064, 0.066, W(sn))], "overall", seg=20))
         # ginocchiera
-        parts.append(ellipsoid("kpad" + L, k + V((0, -0.058, 0.0)), [((1, 0, 0), 0.05), ((0, 1, 0), 0.02), ((0, 0, 1), 0.065)],
+        parts.append(ellipsoid("kpad" + L, k + V((0, -0.05, 0.0)), [((1, 0, 0), 0.05), ((0, 1, 0), 0.016), ((0, 0, 1), 0.06)],
                                "overall_dark", lerpw(W(th), W(sn), 0.5)))
         # scarpone da lavoro
         ft = "foot." + L
@@ -364,6 +369,19 @@ def build_details(body_src):
         return loc, nrm
 
     C = W("chest")
+    # cerniera della tuta e cuciture: tubicini che seguono la superficie
+    def seam(name, pts_xz, r, m, wd, front=True):
+        secs = []
+        for x, z in pts_xz:
+            l2, n2 = hit(x, z, front)
+            if l2:
+                secs.append((l2 + n2 * r * 0.4, r, r, wd))
+        if len(secs) >= 2:
+            parts.append(loft(name, secs, m, seg=8))
+    seam("zip", [(0.0, 1.37 - 0.03 * i) for i in range(12)], 0.0045, "zip", C)
+    for sx in (-1, 1):
+        seam("stitch_side%d" % sx, [(sx * 0.155, 1.35 - 0.025 * i) for i in range(13)], 0.0018, "stitch", C)
+        seam("stitch_back%d" % sx, [(sx * 0.07, 1.36 - 0.03 * i) for i in range(11)], 0.0018, "stitch", C, front=False)
     # tasca sul petto (sinistra) con penna, toppa col nome (destra) e fulmine
     loc, nrm = hit(0.085, 1.33)
     if loc:
@@ -392,6 +410,9 @@ def build_details(body_src):
 
 # ---------------------------------------------------------------- mani (guanti da lavoro)
 
+GLOVE_AXES = {}    # lato -> (giù lungo la mano, avanti, verso il palmo)
+THUMB = {}         # lato -> (base, punta) del pollice
+
 def build_glove(s):
     j = J(s)
     L = side(s)
@@ -404,6 +425,7 @@ def build_glove(s):
     if n.dot(V((-s, 0, 0))) < 0:
         n = -n
     parts = []
+    GLOVE_AXES[s] = (d, f, n)
     # palmo
     parts.append(ellipsoid("palm" + L, w + d * 0.052 + n * 0.002, [(n, 0.021), (f, 0.044), (d, 0.052)], "glove", hand))
     # dita leggermente piegate verso il palmo
@@ -412,7 +434,8 @@ def build_glove(s):
     rads = [0.0105, 0.011, 0.0105, 0.0095]
     for i in range(4):
         p = w + d * 0.088 + f * offs[i] - n * 0.002
-        secs = [(p.copy(), rads[i], rads[i], hand)]
+        fb = W(("index." if i == 0 else "fingers.") + L)
+        secs = [(p - d * 0.012, rads[i] * 1.05, rads[i] * 1.05, hand), (p.copy(), rads[i], rads[i], lerpw(hand, fb, 0.5))]
         dirv = d.copy()
         seg_l = lens[i] / 3.0
         for k, bend in enumerate((14, 24, 22)):
@@ -421,15 +444,17 @@ def build_glove(s):
             dirv = (dirv + f * (offs[i] * 0.6)).normalized()
             p = p + dirv * seg_l
             r = rads[i] * (1.0 - 0.1 * (k + 1))
-            secs.append((p.copy(), r, r, hand))
+            secs.append((p.copy(), r, r, fb))
         parts.append(loft("fing%d%s" % (i, L), secs, "glove", seg=10))
     # pollice
     tb = w + d * 0.028 + f * 0.034 + n * 0.012
     t1 = tb + (f * 0.6 + d * 0.75 + n * 0.25).normalized() * 0.035
     t2 = t1 + (f * 0.25 + d * 0.8 + n * 0.55).normalized() * 0.03
-    parts.append(loft("thumb" + L, [(tb, 0.014, 0.014, hand), (t1, 0.012, 0.012, hand), (t2, 0.0095, 0.0095, hand)], "glove", seg=10))
+    tw = W("thumb." + L)
+    parts.append(loft("thumb" + L, [(tb, 0.014, 0.014, lerpw(hand, tw, 0.3)), (t1, 0.012, 0.012, tw), (t2, 0.0095, 0.0095, tw)], "glove", seg=10))
+    THUMB[s] = (tb, t2)
     # polsino arancione
-    parts.append(loft("gcuff" + L, [(w - d * 0.04, 0.043, 0.04, hand), (w - d * 0.005, 0.04, 0.037, hand), (w + d * 0.012, 0.036, 0.032, hand)],
+    parts.append(loft("gcuff" + L, [(w - d * 0.035, 0.035, 0.032, hand), (w - d * 0.005, 0.034, 0.031, hand), (w + d * 0.012, 0.031, 0.028, hand)],
                       "glove_cuff", seg=16, side=n))
     return parts
 
@@ -509,85 +534,113 @@ def build_eyes():
     return parts
 
 
+def _cut(bm, co, no):
+    """Toglie la parte della mesh dal lato di "no" del piano (taglio netto, senza gradini)."""
+    geom = bm.verts[:] + bm.edges[:] + bm.faces[:]
+    bmesh.ops.bisect_plane(bm, geom=geom, plane_co=V(co), plane_no=V(no), clear_outer=True)
+
+
+def _ell_shell(name, c, r, m, wd, cuts, thick, seg=48, rings=32):
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=seg, v_segments=rings, radius=1.0)
+    for v in bm.verts:
+        v.co = V((v.co.x * r[0] + c[0], v.co.y * r[1] + c[1], v.co.z * r[2] + c[2]))
+    for co, no in cuts:
+        _cut(bm, co, no)
+    ob = new_obj(name, bm, m, [wd] * 0)
+    g = ob.vertex_groups.new(name=list(wd.keys())[0])
+    g.add(list(range(len(ob.data.vertices))), 1.0, "REPLACE")
+    md = ob.modifiers.new("so", "SOLIDIFY")
+    md.thickness = thick
+    md.offset = 1.0
+    apply_mods(ob)
+    return ob
+
+
+# bordo del cappellino: più alto davanti, più basso dietro (piano inclinato)
+CAP_C = V((0, 0.013, 1.70))
+CAP_R = (0.0905, 0.109, 0.103)
+
+
+def rim(y):
+    return 1.722 - (y + 0.09) / 0.2 * 0.05
+
+
 def build_hair():
-    """Baffoni, sopracciglia folte, capelli grigi ai lati e cappellino arancione."""
+    """Baffoni a manubrio, sopracciglia folte, capelli grigi corti ai lati e cappellino arancione."""
     parts = []
     hd = W("head")
-    # baffi a manubrio, un po' cadenti
-    must = []
-    for k in range(9):
-        u = (k - 4) / 4.0
-        x = u * 0.043
-        y = -0.1 + 0.03 * u * u
-        z = 1.624 - 0.018 * u * u * abs(u)
-        r = 0.013 - 0.004 * abs(u)
-        must.append(ell("must%d" % k, (x, y, z), (r * 1.25, r * 0.95, r * 0.85), "mustache", hd, 14, 10))
-    parts.append(fuse(must, "mustache", 0.002, 1600, smooth=4, noise=0.0008))
+    # baffi: un tubo unico che si assottiglia verso le punte, leggermente all'insù alla fine
+    secs = []
+    for k in range(17):
+        u = (k - 8) / 8.0
+        au = abs(u)
+        x = u * 0.05
+        y = -0.099 + 0.034 * u * u
+        z = 1.623 - 0.016 * au ** 2 + 0.012 * max(0.0, au - 0.8) / 0.2 * au
+        r = 0.0035 + 0.0085 * (1 - au ** 1.6)
+        secs.append(((x, y, z), r * 1.15, r * 0.8, hd))
+    mo = loft("mustache", secs, "mustache", seg=14, side=V((0, 0, 1)))
+    md = mo.modifiers.new("sub", "SUBSURF")
+    md.levels = 1
+    apply_mods(mo)
+    _noise(mo, 0.0006)
+    parts.append(mo)
     for s in (1, -1):
         L = side(s)
-        b = []
-        for k in range(5):
-            u = k / 4.0
-            c = V((s * (0.012 + 0.046 * u), -0.091 + 0.019 * u * u, 1.704 + 0.004 * math.sin(u * math.pi) - 0.004 * u))
-            b.append(ell("brow%d%s" % (k, L), c, (0.010, 0.0065, 0.0062 - 0.0015 * u), "mustache", W("brow." + L), 10, 8))
-        parts.append(fuse(b, "brow" + L, 0.002, 400, smooth=1, noise=0.0008))
-    # capelli: guscio sui lati e dietro, sotto il cappellino
-    bm = bmesh.new()
-    bmesh.ops.create_uvsphere(bm, u_segments=40, v_segments=24, radius=1.0)
-    for v in bm.verts:
-        v.co = V((v.co.x * 0.081, v.co.y * 0.1 + 0.014, v.co.z * 0.1 + 1.697))
-    kill = []
-    for v in bm.verts:
-        front = v.co.y < -0.045 + max(0.0, (1.66 - v.co.z)) * 0.0
-        sideburn = abs(v.co.x) > 0.06 and v.co.y > -0.06 and v.co.z > 1.635
-        back = v.co.y > -0.01 and v.co.z > 1.6
-        if not (sideburn or back) or front or v.co.z > 1.735:
-            kill.append(v)
-    bmesh.ops.delete(bm, geom=kill, context="VERTS")
-    hair = new_obj("hair", bm, "hair", [hd] * len(bm.verts))
-    md = hair.modifiers.new("so", "SOLIDIFY")
-    md.thickness = 0.006
-    md.offset = 1.0
-    apply_mods(hair)
-    _noise(hair, 0.0018)
+        secs = []
+        for k in range(7):
+            u = k / 6.0
+            c = (s * (0.01 + 0.05 * u), -0.091 + 0.02 * u * u, 1.704 + 0.005 * math.sin(u * math.pi) - 0.005 * u)
+            r = 0.0068 - 0.003 * u
+            secs.append((c, r * 1.1, r * 0.75, W("brow." + L)))
+        b = loft("brow" + L, secs, "mustache", seg=10, side=V((0, 0, 1)))
+        _noise(b, 0.0005)
+        parts.append(b)
+    # capelli corti: guscio poco sopra il cranio, tagliato netto davanti, sotto e sotto il cappellino
+    hair = _ell_shell("hair", (0, 0.013, 1.695), (0.0786, 0.0985, 0.0988), "hair", hd, [
+        ((0, -0.036, 0), (0, -1, 0)),                              # niente sul viso
+        ((0, -0.03, 1.638), (0, -0.27, -1)),                       # basette e nuca, più basse dietro
+        ((0, -0.09, rim(-0.09) + 0.012), (0, 0.25, 1)),            # sopra va sotto il cappellino
+    ], 0.0035)
+    _noise(hair, 0.0012)
     parts.append(hair)
-    # cappellino: calotta più bassa dietro, visiera in avanti
-    bm = bmesh.new()
-    bmesh.ops.create_uvsphere(bm, u_segments=40, v_segments=24, radius=1.0)
-    cz = 1.70
-
-    def rim(y):
-        return 1.726 - (y + 0.09) / 0.2 * 0.05
-
-    for v in bm.verts:
-        v.co = V((v.co.x * 0.0815, v.co.y * 0.1 + 0.013, v.co.z * 0.096 + cz))
-    kill = [v for v in bm.verts if v.co.z < rim(v.co.y)]
-    bmesh.ops.delete(bm, geom=kill, context="VERTS")
-    cap = new_obj("cap", bm, "cap", [hd] * len(bm.verts))
-    md = cap.modifiers.new("so", "SOLIDIFY")
-    md.thickness = 0.005
-    md.offset = 1.0
-    apply_mods(cap)
+    # cappellino: calotta che copre i capelli, bordo netto inclinato
+    cap = _ell_shell("cap", tuple(CAP_C), CAP_R, "cap", hd, [((0, -0.09, rim(-0.09)), (0, -0.25, -1))], 0.004)
     parts.append(cap)
-    parts.append(ell("capbtn", (0, 0.013, cz + 0.097), (0.008, 0.008, 0.004), "cap_dark", hd, 10, 6))
-    # visiera
+    # fascia più scura sul bordo
+    band = _ell_shell("capband", tuple(CAP_C), (CAP_R[0] + 0.0015, CAP_R[1] + 0.0015, CAP_R[2] + 0.0015), "cap_dark", hd,
+                      [((0, -0.09, rim(-0.09)), (0, -0.25, -1)), ((0, -0.09, rim(-0.09) + 0.012), (0, 0.25, 1))], 0.0015)
+    parts.append(band)
+    parts.append(ell("capbtn", (0, CAP_C.y, CAP_C.z + CAP_R[2] + 0.002), (0.009, 0.009, 0.004), "cap_dark", hd, 12, 6))
+
+    # visiera: parte esattamente dal bordo della calotta e scende un po' in avanti
+    def on_rim(a):
+        dx, dy = math.sin(a), -math.cos(a)
+        z = rim(-0.09)
+        for _ in range(4):
+            dz = (z - CAP_C.z) / CAP_R[2]
+            k = math.sqrt(max(1e-6, 1 - dz * dz)) / math.sqrt((dx / CAP_R[0]) ** 2 + (dy / CAP_R[1]) ** 2)
+            y = CAP_C.y + dy * k
+            z = rim(y)
+        return V((dx * k, y, z)), V((dx, dy, 0))
     bm = bmesh.new()
     rows = []
-    for i in range(13):
-        a = math.radians(-68 + 136 * i / 12)
-        x0, y0 = math.sin(a) * 0.08, -math.cos(a) * 0.097 + 0.013
-        z0 = rim(y0) + 0.002
-        out = 0.072 * (0.35 + 0.65 * math.cos(a) ** 2)
-        x1, y1 = x0 + math.sin(a) * out * 0.8, y0 - math.cos(a) * out
-        z1 = z0 - 0.012 - 0.01 * (1 - math.cos(a))
-        rows.append((bm.verts.new((x0, y0, z0)), bm.verts.new(((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2 + 0.003)), bm.verts.new((x1, y1, z1))))
-    for i in range(12):
+    for i in range(17):
+        a = math.radians(-70 + 140 * i / 16)
+        p0, out = on_rim(a)
+        p0 = p0 - out * 0.002
+        ln = 0.078 * (0.25 + 0.75 * math.cos(a) ** 2)
+        p2 = p0 + out * ln + V((0, 0, -0.02 * (0.4 + 0.6 * math.cos(a) ** 2)))
+        p1 = (p0 + p2) * 0.5 + V((0, 0, 0.004))
+        rows.append((bm.verts.new(p0), bm.verts.new(p1), bm.verts.new(p2)))
+    for i in range(16):
         a, b = rows[i], rows[i + 1]
         bm.faces.new((a[0], a[1], b[1], b[0]))
         bm.faces.new((a[1], a[2], b[2], b[1]))
     visor = new_obj("visor", bm, "cap_dark", [hd] * len(bm.verts))
     md = visor.modifiers.new("so", "SOLIDIFY")
-    md.thickness = 0.006
+    md.thickness = 0.005
     md2 = visor.modifiers.new("sub", "SUBSURF")
     md2.levels = 1
     apply_mods(visor)
@@ -595,7 +648,7 @@ def build_hair():
     # fulmine sul davanti del cappellino
     dg = bpy.context.evaluated_depsgraph_get()
     bvh = BVHTree.FromObject(cap, dg)
-    loc, nrm, _, _ = bvh.ray_cast(V((0, -1, 1.745)), V((0, 1, 0)))
+    loc, nrm, _, _ = bvh.ray_cast(V((0, -1, 1.752)), V((0, 1, 0)))
     if loc:
         bolt = [(-0.1, 1), (0.45, 1), (0.1, 0.15), (0.5, 0.15), (-0.3, -1), (-0.02, -0.1), (-0.42, -0.1)]
         parts.append(flat_poly("bolt_cap", bolt, loc, nrm, (0, 0, 1), (0.018, 0.024), 0.004, "bolt", hd))
@@ -710,18 +763,25 @@ def transfer(dst, src, smooth_iter=4):
     bm.free()
 
 
-def shirt_collar(ob):
-    """La tuta è aperta sul collo: si vede la maglietta arancione a V."""
-    mi_over = ob.data.materials.find("overall")
-    if "shirt" not in ob.data.materials:
-        ob.data.materials.append(mat("shirt"))
-    mi_shirt = ob.data.materials.find("shirt")
-    for p in ob.data.polygons:
-        c = p.center
-        if p.material_index == mi_over and c.y < 0.0 and c.z > 1.405 and abs(c.x) < (c.z - 1.405) * 0.75 + 0.012:
-            p.material_index = mi_shirt
-        elif p.material_index == mi_over and c.z > 1.455 and abs(c.x) < 0.08:
-            p.material_index = mi_shirt
+NECK_Z = 1.492
+
+
+def neck_line(ob):
+    """Dopo il remesh il confine pelle/tuta sul collo viene seghettato: si taglia la mesh con un piano
+    (bordo netto) e si colora pelle sopra, tuta sotto, solo attorno al collo."""
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    geom = bm.verts[:] + bm.edges[:] + bm.faces[:]
+    bmesh.ops.bisect_plane(bm, geom=geom, plane_co=V((0, 0, NECK_Z)), plane_no=V((0, 0, 1)))
+    ms = ob.data.materials
+    sk, ov = ms.find("skin"), ms.find("overall")
+    for f in bm.faces:
+        c = f.calc_center_median()
+        r = math.hypot(c.x, c.y - 0.011)
+        if r < 0.085 and 1.40 < c.z < 1.60 and f.material_index in (sk, ov):
+            f.material_index = sk if c.z > NECK_Z else ov
+    bm.to_mesh(ob.data)
+    bm.free()
 
 
 # ---------------------------------------------------------------- scheletro
@@ -749,6 +809,16 @@ def bone_defs():
             ("shin." + L, tuple(j["knee"]), tuple(j["ankle"]), "thigh." + L),
             ("foot." + L, tuple(j["ankle"]), tuple(j["toe"]), "shin." + L),
         ]
+        d, f, n = GLOVE_AXES[s]
+        w = j["wrist"]
+        k_i = w + d * 0.088 + f * 0.031
+        k_f = w + d * 0.088 + f * -0.009
+        tb, t2 = THUMB[s]
+        b += [
+            ("index." + L, tuple(k_i), tuple(k_i + d * 0.07), "hand." + L, f.cross(d)),
+            ("fingers." + L, tuple(k_f), tuple(k_f + d * 0.07), "hand." + L, f.cross(d)),
+            ("thumb." + L, tuple(tb), tuple(t2), "hand." + L, f.cross(t2 - tb)),
+        ]
     return b
 
 
@@ -759,7 +829,8 @@ def build_armature():
     activate(ob)
     bpy.ops.object.mode_set(mode="EDIT")
     eb = arm.edit_bones
-    for name, h, t, par in bone_defs():
+    for bd in bone_defs():
+        name, h, t, par = bd[:4]
         e = eb.new(name)
         e.head = V(h)
         e.tail = V(t)
@@ -767,6 +838,9 @@ def build_armature():
         z = V((1, 0, 0)).cross(y)
         if z.length < 0.3:      # ossa lungo x (spalle): z verso l'alto
             z = V((0, 0, 1))
+        if len(bd) > 4:         # dita: z scelto perché rx le pieghi verso il palmo
+            z = V(bd[4])
+            z = z - y * y.dot(z)
         e.align_roll(z.normalized())
         if par:
             e.parent = eb[par]
@@ -781,39 +855,23 @@ def build_armature():
 #    sulle braccia e gambe che puntano in giù + porta l'osso all'indietro, - in avanti;
 #  - rz sulle braccia: + avvicina al corpo il braccio sinistro e allontana il destro (usare ab()).
 #  - ry gira l'osso su se stesso (testa: + = guarda a sinistra... verificato con le foto).
+#  - dita: rx + le chiude verso il palmo (CURL), pollice: rx + lo chiude sul palmo.
+# Lo spostamento del bacino si scrive in coordinate del mondo (x lato, y dietro, z su).
+
+CURL = 1.0
+THUMB_CURL = 1.0
+
 
 def ab(s, deg):
     """Apertura laterale del braccio s (positivo = verso l'esterno)."""
     return -s * deg
 
 
-BASE = {
-    "upper_arm.L": (4, 0, ab(1, -7)), "upper_arm.R": (4, 0, ab(-1, -7)),
-    "forearm.L": (-12, 0, 0), "forearm.R": (-12, 0, 0),
-    "hand.L": (0, 0, 0), "hand.R": (0, 0, 0),
-}
-
-
-def pose_keys(ob, frame, pose, loc=None):
-    pb = ob.pose.bones
-    full = {b.name: (0, 0, 0) for b in pb}
-    full.update(BASE)
-    full.update(pose)
-    for name, (x, y, z) in full.items():
-        p = pb[name]
-        p.rotation_mode = "XYZ"
-        p.rotation_euler = (math.radians(x), math.radians(y), math.radians(z))
-        p.keyframe_insert("rotation_euler", frame=frame)
-    hp = pb["hips"]
-    hp.location = V(loc) if loc else V((0, 0, 0))
-    hp.keyframe_insert("location", frame=frame)
-
-
-def blink(base, k):
-    p = dict(base)
-    for L in ("L", "R"):
-        p["lid." + L] = (k * 62, 0, 0)
-    return p
+def hand_shape(L, fingers, index=None, thumb=None):
+    """Chiusura delle dita in gradi: 0 = aperte, 90 = pugno."""
+    index = fingers if index is None else index
+    thumb = fingers * 0.4 if thumb is None else thumb
+    return {"fingers." + L: (CURL * fingers, 0, 0), "index." + L: (CURL * index, 0, 0), "thumb." + L: (THUMB_CURL * thumb, 0, 0)}
 
 
 def merge(*ds):
@@ -823,7 +881,74 @@ def merge(*ds):
     return out
 
 
-def make_action(ob, name, keys, loop=True):
+BASE = merge({
+    "upper_arm.L": (4, 0, ab(1, -7)), "upper_arm.R": (4, 0, ab(-1, -7)),
+    "forearm.L": (-14, 0, 0), "forearm.R": (-14, 0, 0),
+    "hand.L": (0, 0, 0), "hand.R": (0, 0, 0),
+}, hand_shape("L", 18, 12, 8), hand_shape("R", 18, 12, 8))
+
+
+def apply_pose(ob, pose, loc=None):
+    pb = ob.pose.bones
+    full = {b.name: (0, 0, 0) for b in pb}
+    full.update(BASE)
+    full.update(pose)
+    for name, (x, y, z) in full.items():
+        p = pb[name]
+        p.rotation_mode = "XYZ"
+        p.rotation_euler = (math.radians(x), math.radians(y), math.radians(z))
+    hp = pb["hips"]
+    w = V(loc) if loc else V((0, 0, 0))
+    hp.location = V((w.x, w.z, -w.y))      # l'osso del bacino punta in su: y locale = z del mondo
+
+
+def pose_keys(ob, frame, pose, loc=None):
+    apply_pose(ob, pose, loc)
+    for p in ob.pose.bones:
+        p.keyframe_insert("rotation_euler", frame=frame)
+    ob.pose.bones["hips"].keyframe_insert("location", frame=frame)
+
+
+def solve_arm(ob, pose, s, wrist_at, pole_at):
+    """Angoli di braccio e avambraccio perché il polso arrivi in wrist_at (IK di Blender, poi tolto)."""
+    L = side(s)
+    apply_pose(ob, pose)
+    tgt = bpy.data.objects.new("ik_t", None)
+    pol = bpy.data.objects.new("ik_p", None)
+    for o in (tgt, pol):
+        bpy.context.scene.collection.objects.link(o)
+    tgt.location = V(wrist_at)
+    pol.location = V(pole_at)
+    pb = ob.pose.bones["forearm." + L]
+    c = pb.constraints.new("IK")
+    c.target = tgt
+    c.pole_target = pol
+    c.chain_count = 2
+    best = None
+    for ang in range(-180, 180, 15):
+        c.pole_angle = math.radians(ang)
+        bpy.context.view_layer.update()
+        elbow = ob.matrix_world @ pb.head
+        d = (elbow - V(pole_at)).length
+        if best is None or d < best[0]:
+            best = (d, ang)
+    c.pole_angle = math.radians(best[1])
+    bpy.context.view_layer.update()
+    out = {}
+    for bn in ("upper_arm." + L, "forearm." + L):
+        b = ob.pose.bones[bn]
+        m = ob.convert_space(pose_bone=b, matrix=b.matrix, from_space="POSE", to_space="LOCAL")
+        e = m.to_euler("XYZ")
+        out[bn] = tuple(math.degrees(a) for a in e)
+    got = ob.matrix_world @ ob.pose.bones["forearm." + L].tail
+    pb.constraints.remove(c)
+    for o in (tgt, pol):
+        bpy.data.objects.remove(o)
+    print("IK", L, "polso", tuple(round(x, 3) for x in got), "voluto", tuple(round(x, 3) for x in wrist_at))
+    return out
+
+
+def make_action(ob, name, keys):
     """keys: [(frame, pose, loc)]"""
     act = bpy.data.actions.new(name)
     act.use_fake_user = True
@@ -832,7 +957,6 @@ def make_action(ob, name, keys, loop=True):
     ob.animation_data.action = act
     for frame, pose, loc in keys:
         pose_keys(ob, frame, pose, loc)
-    # curve morbide
     try:
         fcs = act.fcurves
     except AttributeError:
@@ -849,83 +973,247 @@ def make_action(ob, name, keys, loop=True):
     return act
 
 
+def sampled(ob, name, T, fn, step=3, extra=()):
+    """Animazione ad anello lunga T fotogrammi da una funzione del tempo t in [0, 1):
+    fn(t) -> (posa, spostamento del bacino). Campioni ogni "step" più i fotogrammi in extra (battiti di ciglia)."""
+    frames = set(range(0, T, step)) | {int(round(e * T)) % T for e in extra}
+    keys = []
+    for f in sorted(frames) + [T]:
+        t = (f % T) / T
+        pose, loc = fn(t)
+        keys.append((f + 1, pose, loc))
+    return make_action(ob, name, keys)
+
+
+def sn(t, cyc=1.0, ph=0.0):
+    return math.sin(2 * math.pi * (cyc * t + ph))
+
+
+def bump(t, at, w):
+    """Campana morbida centrata in at, larga w (con giro ad anello)."""
+    d = min(abs(t - at), 1 - abs(t - at))
+    return max(0.0, math.cos(min(1.0, d / w) * math.pi * 0.5)) ** 2 if d < w else 0.0
+
+
+def blinks(t, times, T):
+    k = 0.0
+    for b in times:
+        k = max(k, bump(t, b, 3.0 / T))
+    return {"lid.L": (k * 62, 0, 0), "lid.R": (k * 62, 0, 0)}
+
+
 def actions(ob):
     acts = []
-    relax = {"chest": (0, 0, 0), "neck": (0, 0, 0), "head": (0, 0, 0)}
-    # respiro, piccoli spostamenti del peso, uno sbattere d'occhi
-    breathe_in = merge(relax, {"chest": (-2.5, 0, 0), "head": (1.5, 2, 0), "shoulder.L": (0, 0, 1.5), "shoulder.R": (0, 0, -1.5)})
-    breathe_out = merge(relax, {"chest": (0.5, 0, 0), "head": (-0.5, -2, 0), "spine": (0, 0, 1)})
-    acts.append(make_action(ob, "idle", [
-        (1, breathe_out, (0, 0, 0)), (35, breathe_in, (0.004, 0, 0.004)), (48, blink(breathe_in, 0), (0.004, 0, 0.004)),
-        (51, blink(breathe_in, 1), (0.004, 0, 0.004)), (54, blink(breathe_in, 0), (0.004, 0, 0.004)),
-        (70, breathe_out, (0, 0, 0)), (105, breathe_in, (-0.004, 0, 0.004)), (140, breathe_out, (0, 0, 0))]))
-    # parla: mandibola che si apre, testa che annuisce, mano destra che gesticola
-    gest_a = {"upper_arm.R": (-28, 0, ab(-1, 6)), "forearm.R": (-72, 20, 0), "hand.R": (10, 0, 0),
-              "upper_arm.L": (2, 0, ab(1, -5)), "forearm.L": (-20, 0, 0)}
-    gest_b = {"upper_arm.R": (-34, 0, ab(-1, 14)), "forearm.R": (-60, 35, 0), "hand.R": (-15, 0, 0),
-              "upper_arm.L": (0, 0, ab(1, -4)), "forearm.L": (-24, 0, 0)}
-    brows_up = {"brow.L": (0, 0, 0), "brow.R": (0, 0, 0)}
-    acts.append(make_action(ob, "talk", [
-        (1, merge(gest_a, brows_up, {"jaw": (0, 0, 0), "head": (2, 3, 0)}), None),
-        (6, merge(gest_a, {"jaw": (12, 0, 0), "head": (5, 2, 0)}), None),
-        (11, merge(gest_a, {"jaw": (3, 0, 0), "head": (1, 0, 0)}), None),
-        (16, merge(gest_b, {"jaw": (14, 0, 0), "head": (-2, -3, 2)}), None),
-        (22, merge(gest_b, {"jaw": (2, 0, 0), "head": (0, -4, 2)}), None),
-        (27, merge(gest_b, {"jaw": (10, 0, 0), "head": (3, -2, 0)}), None),
-        (33, merge(gest_a, {"jaw": (1, 0, 0), "head": (4, 2, -1)}), None),
-        (38, merge(gest_a, {"jaw": (13, 0, 0), "head": (2, 4, 0)}), None),
-        (44, merge(gest_a, brows_up, {"jaw": (0, 0, 0), "head": (2, 3, 0)}), None)]))
-    # saluta con la mano destra alzata
-    up = {"upper_arm.R": (-10, 0, ab(-1, 140)), "forearm.R": (-25, 0, 0), "chest": (0, 0, 3), "head": (0, -6, 4), "jaw": (6, 0, 0)}
-    acts.append(make_action(ob, "wave", [
-        (1, merge(up, {"forearm.R": (-25, 0, 20)}), None), (8, merge(up, {"forearm.R": (-25, 0, -20)}), None),
-        (15, merge(up, {"forearm.R": (-25, 0, 20)}), None), (22, merge(up, {"forearm.R": (-25, 0, -20)}), None),
-        (29, merge(up, {"forearm.R": (-25, 0, 20)}), None)]))
-    # indica davanti a sé, un po' a destra
-    pt = {"upper_arm.R": (-82, 0, ab(-1, 18)), "forearm.R": (-4, 0, 0), "hand.R": (-6, 0, 0), "chest": (0, -8, 0),
-          "head": (-3, -12, 0), "upper_arm.L": (6, 0, ab(1, -4))}
-    acts.append(make_action(ob, "point", [(1, pt, None), (30, merge(pt, {"upper_arm.R": (-85, 0, ab(-1, 16)), "head": (-4, -10, 0)}), None),
-                                           (60, pt, None)]))
-    # "ecco!": braccia aperte
-    pr = {"upper_arm.L": (-30, 0, ab(1, 42)), "upper_arm.R": (-30, 0, ab(-1, 42)), "forearm.L": (-38, -30, 0), "forearm.R": (-38, 30, 0),
-          "chest": (-4, 0, 0), "head": (-5, 0, 0), "jaw": (8, 0, 0)}
-    acts.append(make_action(ob, "present", [(1, pr, None), (30, merge(pr, {"upper_arm.L": (-33, 0, ab(1, 46)), "upper_arm.R": (-33, 0, ab(-1, 46))}), None), (60, pr, None)]))
-    # triste: spalle giù, testa bassa che dondola, sopracciglia a tetto
-    sad_b = {"brow.L": (0, 18, 0), "brow.R": (0, -18, 0)}
-    sd = merge(sad_b, {"chest": (12, 0, 0), "neck": (10, 0, 0), "head": (14, 0, 0), "shoulder.L": (0, 0, -4), "shoulder.R": (0, 0, 4),
-                       "upper_arm.L": (8, 0, ab(1, -9)), "upper_arm.R": (8, 0, ab(-1, -9)), "forearm.L": (-6, 0, 0), "forearm.R": (-6, 0, 0)})
-    acts.append(make_action(ob, "sad", [(1, merge(sd, {"head": (14, 8, 0)}), (0, 0, -0.01)), (45, merge(sd, {"head": (16, -8, 0), "chest": (10, 0, 0)}), (0, 0, -0.012)),
-                                         (90, merge(sd, {"head": (14, 8, 0)}), (0, 0, -0.01))]))
-    # contento: saltello con i pugni in alto
-    hp = {"upper_arm.L": (-20, 0, ab(1, 150)), "upper_arm.R": (-20, 0, ab(-1, 150)), "forearm.L": (-35, 0, 0), "forearm.R": (-35, 0, 0),
-          "jaw": (14, 0, 0), "head": (-10, 0, 0), "brow.L": (0, -6, 0), "brow.R": (0, 6, 0)}
-    acts.append(make_action(ob, "happy", [(1, hp, (0, 0, 0)), (8, merge(hp, {"thigh.L": (-10, 0, 0), "thigh.R": (-10, 0, 0), "shin.L": (20, 0, 0), "shin.R": (20, 0, 0)}), (0, 0, 0.07)),
-                                           (15, hp, (0, 0, 0)), (22, merge(hp, {"thigh.L": (-10, 0, 0), "thigh.R": (-10, 0, 0), "shin.L": (20, 0, 0), "shin.R": (20, 0, 0)}), (0, 0, 0.07)),
-                                           (29, hp, (0, 0, 0))]))
-    # pensa: mano al mento, testa piegata
-    th = {"upper_arm.R": (-30, 0, ab(-1, 8)), "forearm.R": (-128, 10, 0), "hand.R": (20, 0, 0), "head": (6, -4, -8), "neck": (3, 0, 0),
-          "upper_arm.L": (-15, 0, ab(1, 10)), "forearm.L": (-95, -20, 0), "brow.L": (0, -8, 0), "brow.R": (0, -8, 0)}
-    acts.append(make_action(ob, "think", [(1, th, None), (40, merge(th, {"head": (8, -6, -10)}), None), (80, th, None)]))
-    # pollice in su
-    tu = {"upper_arm.R": (-40, 0, ab(-1, 10)), "forearm.R": (-85, 40, 0), "hand.R": (0, 0, 0), "head": (0, -6, 3), "jaw": (10, 0, 0),
-          "brow.L": (0, -6, 0), "brow.R": (0, 6, 0)}
-    acts.append(make_action(ob, "thumbs", [(1, tu, None), (20, merge(tu, {"upper_arm.R": (-44, 0, ab(-1, 10))}), None), (40, tu, None)]))
-    # cammina sul posto (il gioco sposta il nodo)
-    def stride(ph):
-        k = 1 if ph == 0 else -1
-        return {"thigh.L": (-24 * k, 0, 0), "thigh.R": (24 * k, 0, 0), "shin.L": (8 if k > 0 else 30, 0, 0), "shin.R": (30 if k > 0 else 8, 0, 0),
-                "foot.L": (-10 * k, 0, 0), "foot.R": (10 * k, 0, 0),
-                "upper_arm.L": (20 * k, 0, ab(1, -6)), "upper_arm.R": (-20 * k, 0, ab(-1, -6)), "forearm.L": (-20, 0, 0), "forearm.R": (-20, 0, 0),
-                "spine": (0, 5 * k, 0), "chest": (2, -7 * k, 0)}
 
-    def passing(lead):
-        return {"thigh.L": (-5 if lead == "L" else 5, 0, 0), "thigh.R": (5 if lead == "L" else -5, 0, 0),
-                "shin.L": (40 if lead == "R" else 5, 0, 0), "shin.R": (40 if lead == "L" else 5, 0, 0),
-                "foot.L": (-10 if lead == "R" else 0, 0, 0), "foot.R": (-10 if lead == "L" else 0, 0, 0),
-                "upper_arm.L": (0, 0, ab(1, -6)), "upper_arm.R": (0, 0, ab(-1, -6)), "chest": (2, 0, 0)}
-    acts.append(make_action(ob, "walk", [(1, stride(0), (0, 0, -0.012)), (9, passing("L"), (0, 0, 0.01)), (17, stride(1), (0, 0, -0.012)),
-                                          (25, passing("R"), (0, 0, 0.01)), (33, stride(0), (0, 0, -0.012))]))
+    # ---- fermo: respira, sposta il peso da un piede all'altro, si guarda attorno, sbatte le ciglia
+    T = 180
+
+    def idle(t):
+        w = sn(t)
+        br = sn(t, 3)
+        p = {
+            "hips": (0, 1.5 * sn(t, 1, 0.25), 2.0 * w),
+            "spine": (0.6 * sn(t, 2), 0, -1.3 * w),
+            "chest": (-1.6 * br, 0.8 * sn(t, 1, 0.1), -0.6 * w),
+            "neck": (1.0, 0, 0),
+            "head": (1.2 * sn(t, 2, 0.3) - 0.6 * br, 6 * sn(t, 1, 0.55), 0.9 * w),
+            "shoulder.L": (0, 0, 1.0 * br), "shoulder.R": (0, 0, -1.0 * br),
+            "upper_arm.L": (4 + 1.5 * sn(t, 3, 0.1), 0, ab(1, -7) + 1.2 * w), "upper_arm.R": (4 + 1.5 * sn(t, 3, 0.15), 0, ab(-1, -7) + 1.2 * w),
+            "forearm.L": (-14 - 2.5 * sn(t, 3, 0.2), 0, 0), "forearm.R": (-14 - 2.5 * sn(t, 3, 0.25), 0, 0),
+        }
+        for s in (1, -1):
+            L = side(s)
+            free = max(0.0, -w * s)          # gamba scarica: ginocchio un po' piegato
+            p["thigh." + L] = (-4 * free, 0, 0)
+            p["shin." + L] = (9 * free, 0, 0)
+            p["foot." + L] = (-4 * free, 0, 0)
+        p.update(blinks(t, (0.27, 0.71, 0.76), T))
+        return p, (0.011 * w, 0, -0.003 * abs(w))
+    acts.append(sampled(ob, "idle", T, idle, 4, (0.27, 0.71, 0.76)))
+
+    # ---- parla: gesti con le due mani sfalsati, testa che annuisce, mandibola a sillabe, sopracciglia
+    T = 96
+
+    def talk(t):
+        jaw = max(0.0, sn(t, 9)) ** 0.7 * (8 + 4 * sn(t, 2))
+        b = 6 * max(0.0, sn(t, 2, 0.05))
+        p = {
+            "upper_arm.R": (-24 - 10 * sn(t, 2), 0, ab(-1, 9 + 6 * sn(t, 2, 0.1))),
+            "forearm.R": (-72 - 14 * sn(t, 2, 0.08), 22 + 14 * sn(t, 2, 0.15), 0),
+            "hand.R": (8 * sn(t, 2, 0.22), 0, 0),
+            "upper_arm.L": (-8 - 6 * sn(t, 2, 0.4), 0, ab(1, 3)),
+            "forearm.L": (-48 - 12 * sn(t, 2, 0.5), -18, 0),
+            "hand.L": (6 * sn(t, 2, 0.6), 0, 0),
+            "chest": (-1.5 * sn(t, 4), 4 * sn(t, 1), 0),
+            "head": (3 * sn(t, 4, 0.1), 6 * sn(t, 1, 0.3), 2 * sn(t, 1, 0.6)),
+            "jaw": (jaw, 0, 0),
+            "brow.L": (0, -b, 0), "brow.R": (0, b, 0),
+        }
+        p.update(hand_shape("R", 10, 4, 4))
+        p.update(hand_shape("L", 16, 10, 6))
+        p.update(blinks(t, (0.42,), T))
+        return p, (0.006 * sn(t, 1), 0, 0)
+    acts.append(sampled(ob, "talk", T, talk, 2, (0.42,)))
+
+    # ---- saluta: braccio alzato, l'avambraccio va avanti e indietro e la mano segue in ritardo
+    T = 60
+
+    def wave(t):
+        p = {
+            "upper_arm.R": (-14, 0, ab(-1, 126 + 3 * sn(t, 1))),
+            "forearm.R": (-34, -10, 20 * sn(t, 3)),
+            "hand.R": (0, 0, -14 * sn(t, 3, -0.12)),
+            "chest": (0, 0, -3), "spine": (0, 0, -1.5),
+            "head": (-2, -6, 5 + 1.5 * sn(t, 1)),
+            "jaw": (5, 0, 0),
+            "brow.L": (0, -5, 0), "brow.R": (0, 5, 0),
+        }
+        p.update(hand_shape("R", 4, 2, 0))
+        return p, (-0.008, 0, 0)
+    acts.append(sampled(ob, "wave", T, wave, 2))
+
+    # ---- indica: indice teso, le altre dita chiuse, sguardo verso il punto
+    T = 72
+
+    def point(t):
+        p = {
+            "upper_arm.R": (-80 - 3 * sn(t, 1), 0, ab(-1, 16)),
+            "forearm.R": (-8, -15, 0),
+            "hand.R": (-6, 0, 0),
+            "chest": (0, -8 + 1.5 * sn(t, 1, 0.2), 0),
+            "head": (-3 + sn(t, 2), -12, 0),
+            "upper_arm.L": (6, 0, ab(1, -6)), "forearm.L": (-16, 0, 0),
+            "brow.L": (0, -3, 0), "brow.R": (0, 3, 0),
+        }
+        p.update(hand_shape("R", 92, -22, 55))
+        p.update(blinks(t, (0.6,), T))
+        return p, (-0.006, 0, 0)
+    acts.append(sampled(ob, "point", T, point, 3, (0.6,)))
+
+    # ---- "ecco!": braccia aperte, palmi in su
+    T = 72
+
+    def present(t):
+        o = 4 * sn(t, 1)
+        p = {
+            "upper_arm.L": (-28 - 3 * sn(t, 1, 0.1), 0, ab(1, 38 + o)), "upper_arm.R": (-28 - 3 * sn(t, 1, 0.15), 0, ab(-1, 38 + o)),
+            "forearm.L": (-42, -55, 0), "forearm.R": (-42, 55, 0),
+            "hand.L": (-10, 0, 0), "hand.R": (-10, 0, 0),
+            "chest": (-3, 0, 0), "head": (-4 + sn(t, 2), 0, 0), "jaw": (6, 0, 0),
+            "brow.L": (0, -6, 0), "brow.R": (0, 6, 0),
+        }
+        p.update(hand_shape("L", 6, 4, 0))
+        p.update(hand_shape("R", 6, 4, 0))
+        p.update(blinks(t, (0.5,), T))
+        return p, None
+    acts.append(sampled(ob, "present", T, present, 3, (0.5,)))
+
+    # ---- triste: spalle giù, sospiro lento, testa che dondola, sopracciglia a tetto
+    T = 120
+
+    def sad(t):
+        sigh = sn(t, 1, 0.25)
+        p = {
+            "brow.L": (0, 18, 0), "brow.R": (0, -18, 0),
+            "chest": (12 - 3 * sigh, 0, 0), "neck": (8, 0, 0), "head": (14 + 2 * sn(t, 2), 8 * sn(t, 1), 0),
+            "shoulder.L": (0, 0, -4 + 1.5 * sigh), "shoulder.R": (0, 0, 4 - 1.5 * sigh),
+            "upper_arm.L": (8, 0, ab(1, -9)), "upper_arm.R": (8, 0, ab(-1, -9)),
+            "forearm.L": (-8, 0, 0), "forearm.R": (-8, 0, 0),
+            "thigh.L": (-3, 0, 0), "thigh.R": (-3, 0, 0), "shin.L": (6, 0, 0), "shin.R": (6, 0, 0), "foot.L": (-3, 0, 0), "foot.R": (-3, 0, 0),
+        }
+        p.update(hand_shape("L", 28, 22, 10))
+        p.update(hand_shape("R", 28, 22, 10))
+        p.update(blinks(t, (0.35,), T))
+        return p, (0, 0, -0.012 - 0.004 * sigh)
+    acts.append(sampled(ob, "sad", T, sad, 4, (0.35,)))
+
+    # ---- contento: si accuccia, salta con i pugni in alto, atterra piegando le ginocchia
+    T = 36
+
+    def happy(t):
+        air = math.sin(math.pi * (t - 0.34) / 0.42) if 0.34 < t < 0.76 else 0.0
+        crouch = bump(t, 0.14, 0.16)
+        land = bump(t, 0.84, 0.12)
+        knee = 38 * crouch + 12 * air + 32 * land
+        p = {
+            "thigh.L": (-knee * 0.55, 0, 0), "thigh.R": (-knee * 0.55, 0, 0),
+            "shin.L": (knee, 0, 0), "shin.R": (knee, 0, 0),
+            "foot.L": (-knee * 0.45 + 10 * air, 0, 0), "foot.R": (-knee * 0.45 + 10 * air, 0, 0),
+            "spine": (6 * crouch + 4 * land, 0, 0), "chest": (-6 * air, 0, 0),
+            "upper_arm.L": (-4 + 25 * crouch, 0, ab(1, 150 + 10 * air - 70 * crouch)), "upper_arm.R": (-4 + 25 * crouch, 0, ab(-1, 150 + 10 * air - 70 * crouch)),
+            "forearm.L": (-35 + 15 * air, 0, 0), "forearm.R": (-35 + 15 * air, 0, 0),
+            "head": (-10 - 4 * air, 0, 0), "jaw": (14 + 4 * air, 0, 0),
+            "brow.L": (0, -7, 0), "brow.R": (0, 7, 0),
+        }
+        p.update(hand_shape("L", 95, 95, 45))
+        p.update(hand_shape("R", 95, 95, 45))
+        return p, (0, 0, -0.05 * crouch + 0.085 * air - 0.045 * land)
+    acts.append(sampled(ob, "happy", T, happy, 1))
+
+    # ---- pensa: mano sotto il mento (IK), l'altro braccio regge il gomito, indice che tamburella
+    T = 120
+    base_th = {"head": (6, -4, -8), "neck": (3, 0, 0), "chest": (2, 0, 0)}
+    chin = hs((0, -0.07, 1.575))
+    arm_r = solve_arm(ob, base_th, -1, (chin.x - 0.03, chin.y - 0.035, chin.z - 0.115), (-0.12, -0.25, 1.0))
+    arm_l = solve_arm(ob, merge(base_th, arm_r), 1, (-0.09, -0.16, 1.17), (0.3, -0.1, 1.0))
+
+    def think(t):
+        p = merge(arm_r, arm_l, {
+            "hand.R": (35, 0, 0), "hand.L": (20, 0, 0),
+            "head": (6 + 1.5 * sn(t, 1), -4 + 3 * sn(t, 1, 0.3), -8 - 2 * sn(t, 1, 0.1)), "neck": (3, 0, 0), "chest": (2, 0, 0),
+            "brow.L": (0, -8, 0), "brow.R": (0, -2 - 4 * max(0.0, sn(t, 1)), 0),
+            "jaw": (1, 0, 0),
+        })
+        tap = max(0.0, sn(t, 4)) ** 2
+        p.update(hand_shape("R", 80, 55 + 25 * tap, 30))
+        p.update(hand_shape("L", 30, 25, 15))
+        p.update(blinks(t, (0.2, 0.66), T))
+        return p, (0.004 * sn(t, 1), 0, 0)
+    acts.append(sampled(ob, "think", T, think, 3, (0.2, 0.66)))
+
+    # ---- pollice in su: pugno chiuso davanti, il pollice in alto
+    T = 60
+
+    def thumbs(t):
+        p = {
+            "upper_arm.R": (-22 - 4 * sn(t, 1), 0, ab(-1, 12)),
+            "forearm.R": (-82, 0, 0),
+            "hand.R": (0, 0, 0),
+            "chest": (0, -5, 0),
+            "head": (0, -6 + 2 * sn(t, 1), 4), "jaw": (9, 0, 0),
+            "brow.L": (0, -6, 0), "brow.R": (0, 6, 0),
+        }
+        p.update(hand_shape("R", 100, 100, -50))
+        p.update(blinks(t, (0.5,), T))
+        return p, (-0.005, 0, 0)
+    acts.append(sampled(ob, "thumbs", T, thumbs, 2, (0.5,)))
+
+    # ---- cammina sul posto (il gioco sposta il nodo): appoggio di tallone, ginocchio che si piega
+    # nella fase in volo, bacino che sale e scende due volte, braccia opposte alle gambe
+    T = 32
+
+    def walk(t):
+        ph = 2 * math.pi * t
+        p = {}
+        for s, off in ((1, 0.0), (-1, math.pi)):
+            L = side(s)
+            a = ph + off
+            fwd = math.sin(a)                              # 1 = gamba avanti (tallone a terra)
+            swing = max(0.0, math.cos(a))                   # in volo: la gamba passa sotto il corpo
+            load = bump(((a / (2 * math.pi)) % 1.0), 0.3, 0.12)
+            p["thigh." + L] = (-24 * fwd - 6 * swing, 0, 0)
+            p["shin." + L] = (6 + 46 * swing ** 1.5 + 10 * load, 0, 0)
+            p["foot." + L] = (-14 * fwd * (1 if fwd > 0 else 0.5) - 6 * swing, 0, 0)
+            p["upper_arm." + L] = (20 * fwd, 0, ab(s, -6))
+            p["forearm." + L] = (-18 - 14 * max(0.0, -fwd), 0, 0)
+        p["hips"] = (0, -5 * math.sin(ph), 3 * math.sin(2 * ph))
+        p["spine"] = (2, 3 * math.sin(ph), 0)
+        p["chest"] = (2, -7 * math.sin(ph), 0)
+        p["head"] = (-1, 4 * math.sin(ph), 0)
+        return p, (0.012 * math.sin(ph), 0, 0.013 * math.cos(2 * ph))
+    acts.append(sampled(ob, "walk", T, walk, 2))
     ob.animation_data.action = None
+    apply_pose(ob, {})
     return acts
 
 
@@ -1001,7 +1289,6 @@ def shots(rig, body, folder):
         look(pos, tgt, lens)
         sc.render.filepath = os.path.join(folder, name + ".png")
         bpy.ops.render.render(write_still=True)
-    look((1.6, -3.8, 1.3), (0, 0, 0.92), 50)
     for act in bpy.data.actions:
         rig.animation_data.action = act
         try:
@@ -1010,9 +1297,28 @@ def shots(rig, body, folder):
         except Exception:
             pass
         f0, f1 = act.frame_range
-        sc.frame_set(int((f0 + f1) * 0.5) if act.name != "idle" else 50)
+        mid = {"happy": 17, "wave": 8, "walk": 9}.get(act.name, int((f0 + f1) * 0.5) if act.name != "idle" else 50)
+        sc.frame_set(mid)
+        look((1.6, -3.8, 1.3), (0, 0, 0.92), 50)
         sc.render.filepath = os.path.join(folder, "anim_" + act.name + ".png")
         bpy.ops.render.render(write_still=True)
+        if act.name in ("thumbs", "point", "think", "wave", "present", "happy"):
+            hp = rig.matrix_world @ rig.pose.bones["hand.R"].head
+            look(hp + V((0.35, -0.75, 0.15)), hp, 60)
+            sc.render.filepath = os.path.join(folder, "hand_" + act.name + ".png")
+            bpy.ops.render.render(write_still=True)
+    # sequenza della camminata e del saltello (controllo dei piedi)
+    for act_name, frames in (("walk", (1, 5, 9, 13, 17)), ("happy", (1, 6, 13, 17, 29))):
+        rig.animation_data.action = bpy.data.actions[act_name]
+        try:
+            rig.animation_data.action_slot = bpy.data.actions[act_name].slots[0]
+        except Exception:
+            pass
+        for fr in frames:
+            sc.frame_set(fr)
+            look((3.6, -1.0, 1.0), (0, 0, 0.85), 50)
+            sc.render.filepath = os.path.join(folder, "seq_%s_%02d.png" % (act_name, fr))
+            bpy.ops.render.render(write_still=True)
     rig.animation_data.action = None
 
 
@@ -1023,8 +1329,8 @@ def main():
     tmp = join([p.copy() for p in body_parts] if False else body_parts, "body_src_all")
     # dettagli presi dalla superficie del busto
     det = build_details(tmp)
-    body = fuse([tmp], "body", 0.006, 13000, smooth=3)
-    shirt_collar(body)
+    body = fuse([tmp], "body", 0.005, 16000, smooth=3)
+    neck_line(body)
     # i dettagli piccoli restano forme separate (bordi netti)
     gloves = []
     for s in (1, -1):
@@ -1053,7 +1359,8 @@ def main():
     for g in list(mesh.vertex_groups):
         if g.name not in bones:
             print("gruppo senza osso", g.name)
-    bake_ao(mesh)
+    if not os.environ.get("MV_FAST"):
+        bake_ao(mesh)
     actions(rig)
     print("triangoli totali", tris(mesh))
     export(OUT, rig, mesh)

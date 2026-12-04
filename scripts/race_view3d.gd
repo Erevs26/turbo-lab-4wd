@@ -14,6 +14,7 @@ const CarFx = preload("res://scripts/car_fx.gd")
 const S := 0.03            # unità 3D per pixel della pista 2D (corsia 38 px = 114 mm)
 const WALL_H := 0.4
 const WALL_T := 0.045
+const CAR_K := 0.9         # macchine un filo più piccole della corsia: i rullini toccano il muro, non lo bucano
 const RAMP_N := 6
 const BANK_DEG := 14.0
 const TUNNEL_H := 2.6
@@ -28,6 +29,7 @@ var cam_up := Vector3.UP
 var _cam_init := false
 var th: Dictionary = {}
 var car_fx := {}
+var car_size := {}           # macchina -> Vector2(mezza larghezza, mezza lunghezza) in pixel della pista
 var aura := {}
 var _shake := 0.0
 var ext := Vector2(35, 30)   # mezza larghezza e mezza altezza della pista (unita 3D)
@@ -52,7 +54,9 @@ func setup(p_track: Track, cars: Array, builds: Array, p_theme: Dictionary = {})
 			look = Game.car_look()
 			look["lights"] = th.get("lamps", false)
 		PM.build_car(inner, builds[k], cars[k].color, true, 1.0, look)
+		inner.scale = Vector3.ONE * CAR_K
 		car_nodes[cars[k]] = holder
+		car_size[cars[k]] = _half_size(inner)
 		car_fx[cars[k]] = CarFx.attach(inner, builds[k], th.get("lamps", false), cars[k].is_player)
 	cam = Camera3D.new()
 	cam.fov = 62
@@ -259,15 +263,32 @@ func _track_mesh() -> void:
 			if blocked:
 				continue
 			MK.box(self, Vector3(0.14, maxf(top.y + 0.05, 0.05), 0.14), Vector3(top.x, (top.y - 0.05) * 0.5, top.z), Color("8a96a3"), 0.3)
-	# sostegni del giro della morte: due torri ai lati della cima, unite da una trave
+	# sostegni del giro della morte: due torri ai lati della cima, unite da una trave.
+	# Il giro si sposta di lato mentre sale e scende: le torri vanno fuori da tutto il suo ingombro,
+	# non a distanza fissa dalla cima (finivano dentro le parti verticali).
 	for ft in track.features:
 		if ft["type"] != Track.Zone.LOOP:
 			continue
 		var tk: int = ft["top"]
 		var top_y := _hy(tk) + 0.3
+		var lat := Vector3(track.r3[tk].x, 0.0, track.r3[tk].z)
+		if lat.length() < 0.01:
+			lat = Vector3(track.t3[tk].z, 0.0, -track.t3[tk].x)
+		lat = lat.normalized()
+		var c0 := _pt(tk, 0.0)
+		c0.y = 0.0
+		var lo := 0.0
+		var hi := 0.0
+		var a0: int = ft["start"]
+		var span := posmod(int(ft["end"]) - a0, n)
+		for m in range(-12, span + 13):
+			for o in [-edge, edge]:
+				var d := (_pt(a0 + m, o) - c0).dot(lat)
+				lo = minf(lo, d)
+				hi = maxf(hi, d)
 		var ends := []
-		for sd in [-1.0, 1.0]:
-			var p := _pt(tk, sd * (edge + 16.0))
+		for side_d in [lo - 0.45, hi + 0.45]:
+			var p: Vector3 = c0 + lat * side_d
 			ends.append(p)
 			MK.box(self, Vector3(0.22, top_y, 0.22), Vector3(p.x, top_y * 0.5, p.z), Color("d8dde3"), 0.4)
 		var e0: Vector3 = ends[0]
@@ -850,13 +871,97 @@ func _car_height(c, base: float) -> float:
 	return base
 
 
+## Mezza larghezza e mezza lunghezza della macchina (rullini compresi), in pixel della pista.
+func _half_size(inner: Node3D) -> Vector2:
+	var box := AABB()
+	var first := true
+	for mi in inner.find_children("*", "MeshInstance3D", true, false):
+		var xf := inner.transform * _rel_xform(inner, mi as Node3D)
+		var a: AABB = xf * (mi as MeshInstance3D).get_aabb()
+		box = a if first else box.merge(a)
+		first = false
+	if first:
+		return Vector2(17.0, 26.0)
+	return Vector2(maxf(absf(box.position.x), absf(box.end.x)), maxf(absf(box.position.z), absf(box.end.z))) / S
+
+
+func _rel_xform(root: Node3D, n: Node3D) -> Transform3D:
+	var xf := Transform3D.IDENTITY
+	var cur: Node = n
+	while cur != root and cur is Node3D:
+		xf = (cur as Node3D).transform * xf
+		cur = cur.get_parent()
+	return xf
+
+
+## Spostamento laterale da disegnare: la macchina resta tra i muri della sua corsia.
+## Dove c'è un muro (bordo pista o parete tra due corsie) i rullini lo toccano ma non lo attraversano;
+## dove non c'è (cambio corsia, smistatore, varco aperto, incrocio) passa liberamente.
+func _wall_clamp(c, o: float) -> float:
+	var k := posmod(floori(c.idx), track.n)
+	if track.cross[k] == 1:
+		return o
+	var e := _lane_edges(k)
+	var hw: float = (car_size.get(c, Vector2(17, 26)) as Vector2).x
+	var t := WALL_T / S * 0.5
+	var zone := track.zones[k]
+	var free_mid := zone == Track.Zone.CHANGER or zone == Track.Zone.SWITCH
+	# corsia di riferimento: quella più vicina a dove la macchina "è" davvero (non dove sbatte)
+	var L := clampi(roundi(float(c.lane)), 0, 2)
+	var lo := -INF
+	var hi := INF
+	# verso il basso: muro esterno, oppure parete con la corsia vicina
+	var Ld := L
+	while true:
+		if e[Ld][3]:
+			lo = float(e[Ld][0]) + t + hw
+			break
+		if not free_mid and not track.gap_open(k, Ld - 1):
+			lo = float(e[Ld][2]) + t + hw
+			break
+		Ld -= 1
+		if Ld < 0:
+			break
+	var Lu := L
+	while true:
+		if e[Lu][4]:
+			hi = float(e[Lu][1]) - t - hw
+			break
+		if not free_mid and not track.gap_open(k, Lu):
+			hi = float(e[Lu][2]) + Track.LANE_W - t - hw
+			break
+		Lu += 1
+		if Lu > 2:
+			break
+	if lo > hi:
+		return (lo + hi) * 0.5
+	return clampf(o, lo, hi)
+
+
 func update_view(cars: Array, player, delta: float) -> void:
 	for c in cars:
 		var holder: Node3D = car_nodes[c]
-		var o: float = c.lateral() + float(c.nudge) * 16.0
+		var raw_o: float = c.lateral() + float(c.nudge) * 16.0
+		var o := raw_o if c.airborne or c.on_high else _wall_clamp(c, raw_o)
 		var p3 := surface(c.idx, o)
 		var fwd := track.fwd_at(c.idx + 0.5)
 		var up := track.up_at(c.idx + 0.5)
+		if not c.airborne and c.state != 1:
+			# appoggiata come una corda tra le ruote davanti e dietro: in curva non sporge dal muro esterno
+			var kk := posmod(floori(c.idx), track.n)
+			var hl: float = (car_size.get(c, Vector2(17, 26)) as Vector2).y * 0.8
+			var dh := hl / (Track.STEP * maxf(float(track.stretch[kk]), 0.2))
+			var pf := surface(c.idx + dh, o)
+			var pr := surface(c.idx - dh, o)
+			var ch := pf - pr
+			if ch.length() > 0.001:
+				fwd = ch.normalized()
+				# in curva il centro della corda sta un po' verso l'interno, come la macchina vera
+				p3 = (pf + pr) * 0.5 + (p3 - (pf + pr) * 0.5).project(up)
+			# contro il muro la macchina traballa invece di bucarlo
+			var squeeze := clampf((raw_o - o) / 16.0, -1.0, 1.0)
+			if absf(squeeze) > 0.01:
+				up = up.rotated(fwd, squeeze * 0.12).normalized()
 		var b: Basis
 		if c.state == 1:  # fuori pista: vola via, gira e cade a terra
 			var t: float = 1.0 - clampf(c.out_timer / c.out_total, 0.0, 1.0)

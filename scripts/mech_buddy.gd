@@ -194,9 +194,8 @@ func _draw() -> void:
 			_vp.size = px
 		_m3.play(_anim3d())
 		_m3.rotation.y = deg_to_rad(-22.0 if flip else 22.0)
-		draw_set_transform(Vector2(0, -sin(_jump * PI) * 10.0 * char_h / 220.0))
+		# il saltello lo fa già l'animazione 3D: niente salto in più del disegno
 		draw_texture_rect(_vp.get_texture(), r, false)
-		draw_set_transform(Vector2.ZERO)
 		if show_bubble and text != "":
 			_bubble(Vector2(r.position.x + r.size.x * 0.5, r.position.y + r.size.y * 0.16), char_h / 220.0)
 		return
