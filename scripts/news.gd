@@ -8,6 +8,7 @@ const VERSION := "0.14.0"
 const NEWS := [
 	{"v": "0.14.0", "date": "4 dicembre 2026", "items": [
 		["nuovo", "Il megafono nel menu: qui trovi tutte le novità e le correzioni di ogni versione."],
+		["nuovo", "Nuovo titolo TURBO RIAL nel menu, con le fiamme che salgono dalle lettere."],
 		["meglio", "Mastro Volt rifatto: proporzioni più realistiche, salopette con cuciture, mani con le dita e animazioni più morbide e naturali."],
 		["meglio", "Avversari su misura: si regolano sulla forza della tua macchina e sul tuo livello, e crescono capitolo dopo capitolo."],
 		["meglio", "Gommista: il cric alza la macchina, l'avvitatore si appoggia al mozzo e svita, la ruota esce lungo il suo asse; le nuove entrano e vengono avvitate una alla volta."],

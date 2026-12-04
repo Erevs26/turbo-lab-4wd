@@ -16,6 +16,7 @@ const Ranked = preload("res://scripts/ranked.gd")
 const Challenges = preload("res://scripts/challenges.gd")
 const CoinBadge = preload("res://scripts/coin_badge.gd")
 const News = preload("res://scripts/news.gd")
+const FlameTitle = preload("res://scripts/flame_title.gd")
 const VERSION := "Versione " + News.VERSION
 const SPIN_SPEED := 0.35       # giri automatici sulla pedana (radianti al secondo)
 const PAD_R := 1.5
@@ -429,20 +430,10 @@ void fragment() {
 	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_child(col)
 
-	var title := Label.new()
-	title.text = "TURBO RIAL"
-	title.add_theme_font_size_override("font_size", 54)
-	title.add_theme_color_override("font_color", Color.WHITE)
-	title.add_theme_color_override("font_shadow_color", Color(1.0, 0.45, 0.05, 0.6))
-	title.add_theme_constant_override("shadow_offset_y", 3)
+	var title := FlameTitle.new()
 	col.add_child(title)
-	var sub := Label.new()
-	sub.text = "Costruisci. Programma. Gareggia."
-	sub.add_theme_font_size_override("font_size", 20)
-	sub.add_theme_color_override("font_color", Color("9fc3e8"))
-	col.add_child(sub)
 	var sp := Control.new()
-	sp.custom_minimum_size.y = 18
+	sp.custom_minimum_size.y = 4
 	col.add_child(sp)
 
 	var grid := GridContainer.new()
