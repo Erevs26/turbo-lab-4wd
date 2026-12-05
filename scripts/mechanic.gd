@@ -29,13 +29,13 @@ static func tips(build: Dictionary, track := "") -> Array:
 	var st: Dictionary = info["stats"]
 	var bat := BL.find_mount_of_type(build, "battery")
 	var weight: float = info["weight"]
-	if weight > Catalog.WEIGHT_LIMIT:
+	if weight > BL.weight_limit():
 		out.append({"level": "bad", "mounts": [bat, "body"],
-			"text": "Pesa %d grammi, ma il massimo è %d. Così non puoi correre!" % [int(weight), int(Catalog.WEIGHT_LIMIT)],
+			"text": "Pesa %d grammi, ma il massimo è %d. Così non puoi correre!" % [int(weight), int(BL.weight_limit())],
 			"fix": "Togli qualcosa di pesante: le pile stilo pesano molto più di una LiPo."})
-	elif weight > Catalog.WEIGHT_LIMIT * 0.93:
+	elif weight > BL.weight_limit() * 0.93:
 		out.append({"level": "warn", "mounts": [bat],
-			"text": "Sei quasi al peso massimo (%d grammi su %d): una macchina pesante parte piano." % [int(weight), int(Catalog.WEIGHT_LIMIT)],
+			"text": "Sei quasi al peso massimo (%d grammi su %d): una macchina pesante parte piano." % [int(weight), int(BL.weight_limit())],
 			"fix": "Una batteria più leggera ti fa scattare di più."})
 	var rf: float = info["rear_frac"]
 	if rf < 0.45:

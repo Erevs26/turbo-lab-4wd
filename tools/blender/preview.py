@@ -60,7 +60,10 @@ for loc, en in [((2, -2, 4), 600), ((-3, 2, 3), 250), ((0, 4, 2), 300)]:
 w = bpy.data.worlds.new("w"); sc.world = w
 w.use_nodes = True
 w.node_tree.nodes["Background"].inputs[0].default_value = (0.25, 0.27, 0.3, 1)
-sc.render.engine = "BLENDER_EEVEE_NEXT"
+try:
+    sc.render.engine = "BLENDER_EEVEE_NEXT"
+except TypeError:      # Blender 5: il motore si chiama di nuovo BLENDER_EEVEE
+    sc.render.engine = "BLENDER_EEVEE"
 sc.render.resolution_x = 900; sc.render.resolution_y = 600
 sc.render.filepath = out
 bpy.ops.render.render(write_still=True)

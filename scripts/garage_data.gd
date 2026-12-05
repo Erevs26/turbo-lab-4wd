@@ -13,7 +13,7 @@ const STATIONS := {
 	"ponte": {"name": "Ponte sollevatore", "desc": "Dove si ferma la macchina in uso"},
 	"banco": {"name": "Banco componenti", "desc": "Più è alto il livello, più ricambi trovi nel catalogo"},
 	"gommista": {"name": "Gommista", "desc": "Sblocca nel catalogo le mescole più spinte"},
-	"vernice": {"name": "Cabina di verniciatura", "desc": "Colori, finiture e adesivi"},
+	"vernice": {"name": "Cabina di verniciatura", "desc": "Colori, finiture e adesivi: Lv 2 più colori, Lv 3 metallizzato, Lv 4 opaco e perlato, Lv 5 cromato, colori speciali e colore libero"},
 }
 const ORDER := ["struttura", "ponte", "banco", "gommista", "vernice"]
 ## Costo e durata per arrivare al livello i (indice = livello di arrivo).
@@ -25,6 +25,19 @@ const BOOSTS := [[60, "1 min"], [300, "5 min"], [600, "10 min"], [1800, "30 min"
 
 ## Sblocchi
 const PAINT_CHAPTER := 1     # capitoli della Storia finiti per aprire la cabina di verniciatura
+## Bombolette della cabina di verniciatura: [colore, livello della cabina che serve, nome].
+const PAINT_SPRAYS := [
+	["ff8a1f", 1, "Arancio"], ["ffd23f", 1, "Giallo"], ["e53935", 1, "Rosso"], ["1e88e5", 1, "Blu"],
+	["2ecc71", 1, "Verde"], ["f5f5f5", 1, "Bianco"], ["263238", 1, "Nero"], ["9e9e9e", 1, "Grigio"],
+	["c2185b", 2, "Fucsia"], ["8e44ad", 2, "Viola"], ["3949ab", 2, "Indaco"], ["00acc1", 2, "Turchese"],
+	["558b2f", 2, "Verde bosco"], ["6d4c41", 2, "Marrone"], ["ff7043", 2, "Corallo"], ["b2ff59", 2, "Lime"],
+	["ff2bd6", 5, "Rosa neon"], ["39ff14", 5, "Verde fluo"], ["d4af37", 5, "Oro"], ["c9ccd1", 5, "Argento"],
+	["8b0012", 5, "Rosso rubino"], ["0b1f4d", 5, "Blu notte"],
+]
+## Livello della cabina di verniciatura che serve per ogni finitura (Perlato e Cromato si comprano anche al Negozio).
+const FINISH_LV := {"lucido": 1, "metal": 3, "opaco": 4, "perla": 4, "cromo": 5}
+## Colore libero (qualsiasi tinta) dalla cabina a questo livello.
+const PAINT_PICKER_LV := 5
 const SLOT2_CHAPTER := 1     # ... e il secondo posto auto
 const SLOT3_TIER := 1        # grado del Torneo (1 = Bronzo) per il terzo posto, che resta per sempre
 const SLOT4_PRICE := 5000    # il quarto posto si compra
@@ -154,6 +167,7 @@ static func start_upgrade(id: String) -> String:
 	Game.credits -= UP_COST[to]
 	G()["job"] = {"id": id, "to": to, "end": now() + UP_TIME[to], "dur": UP_TIME[to]}
 	Game.save_game()
+	notify_sync()
 	return ""
 
 
@@ -166,6 +180,7 @@ static func tick() -> String:
 	G()["lv"][id] = clampi(int(j.get("to", lv(id) + 1)), 1, MAX_LV)
 	G()["job"] = {}
 	Game.save_game()
+	notify_sync()
 	return id
 
 
@@ -185,7 +200,31 @@ static func use_boost(sec: int) -> bool:
 	G()["boosts"][str(sec)] = boosts(sec) - 1
 	G()["job"]["end"] = int(G()["job"]["end"]) - sec
 	Game.save_game()
+	notify_sync()
 	return true
+
+
+## Notifica sul telefono a fine lavori (solo Android, solo se il giocatore le ha accese).
+## Usa il plugin TurboNotify (addons/turbo_notify): senza plugin non fa nulla.
+const NOTIFY_ID := 1
+
+static func notifier() -> Object:
+	return Engine.get_singleton("TurboNotify") if Engine.has_singleton("TurboNotify") else null
+
+
+## Rimette la notifica all'ora giusta: da chiamare ogni volta che il lavoro cambia.
+static func notify_sync() -> void:
+	var n := notifier()
+	if n == null:
+		return
+	n.call("cancel", NOTIFY_ID)
+	var left := time_left()
+	if not Game.notify_on or not busy() or left <= 0:
+		return
+	var j := job()
+	var st: String = STATIONS[str(j["id"])]["name"]
+	n.call("schedule", NOTIFY_ID, "Lavori finiti!",
+		"%s è al livello %d (%s). Vieni a vederlo in officina." % [st, int(j["to"]), LV_NAMES[int(j["to"])]], left)
 
 
 static func fmt_time(s: int) -> String:
@@ -389,7 +428,7 @@ static func car_status(b: Dictionary) -> String:
 	if not r["ready"]:
 		return "bad"
 	var w := float(r["info"].get("weight", 0.0))
-	if w > Catalog.WEIGHT_LIMIT * 0.92 or not (r["circuit"].get("warnings", []) as Array).is_empty():
+	if w > BL.weight_limit() * 0.92 or not (r["circuit"].get("warnings", []) as Array).is_empty():
 		return "warn"
 	return "ok"
 
@@ -400,9 +439,18 @@ static func status_text(b: Dictionary) -> String:
 			return "Pronta per la gara"
 		"warn":
 			var r := BL.ready_info(b)
-			if float(r["info"].get("weight", 0.0)) > Catalog.WEIGHT_LIMIT * 0.92:
-				return "Pronta, ma il peso è vicino al massimo (%d g)" % int(Catalog.WEIGHT_LIMIT)
+			if float(r["info"].get("weight", 0.0)) > BL.weight_limit() * 0.92:
+				return "Pronta, ma il peso è vicino al massimo (%d g)" % int(BL.weight_limit())
 			return "Pronta, ma qualcosa non convince: controlla al banco"
 		"bad":
 			return "Non può scendere in pista: da completare"
 	return "Posto vuoto"
+
+
+## Colori che si possono usare con il livello attuale della cabina di verniciatura.
+static func paint_colors_open() -> Array:
+	var out := []
+	for d in PAINT_SPRAYS:
+		if int(d[1]) <= lv("vernice"):
+			out.append(Color(d[0]))
+	return out

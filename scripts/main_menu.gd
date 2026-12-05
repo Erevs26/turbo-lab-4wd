@@ -10,6 +10,7 @@ const Look = preload("res://scripts/look.gd")
 const CarFx = preload("res://scripts/car_fx.gd")
 const MK = preload("res://scripts/mesh_kit.gd")
 const UI = preload("res://scripts/ui_kit.gd")
+const GData = preload("res://scripts/garage_data.gd")
 const Profile = preload("res://scripts/profile.gd")
 const Overlay = preload("res://scripts/tutorial_overlay.gd")
 const Ranked = preload("res://scripts/ranked.gd")
@@ -64,8 +65,9 @@ func _ready() -> void:
 		set_process(false)
 		Game.go.call_deferred("res://scenes/welcome.tscn")
 		return
-	if Game.mode == "tutorial":
+	if Game.mode == "tutorial" or Game.mode == "event":
 		Game.mode = "free"
+		Game.mode_data = {}
 	_build_world()
 	_build_ui()
 	if Game.tut_step == "menu":
@@ -467,15 +469,26 @@ void fragment() {
 		blocks.append(b)
 		if d[3] in ["story", "cup"]:
 			race_blocks.append(b)
+	# negozio ed eventi: grandi come gli altri cubotti, uno accanto all'altro
 	var shop := MenuBlock.new()
-	shop.setup("NEGOZIO", "Livree, cromature, skin delle piste e sfide", Color("e0457b"), "shop", func(): Game.go("res://scenes/shop.tscn"))
+	shop.setup("NEGOZIO", "Livree, cromature, skin e sfide", Color("e0457b"), "shop", func(): Game.go("res://scenes/shop.tscn"))
 	shop.badge = Challenges.ready_count()
-	# largo come le due colonne dei cubotti sopra, non tutto lo schermo
-	shop.custom_minimum_size = Vector2(558, 140)
-	shop.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	shop.custom_minimum_size = Vector2(270, 140)
 	shop.appear_delay = 0.15 + defs.size() * 0.09
-	col.add_child(shop)
+	grid.add_child(shop)
 	blocks.append(shop)
+	var ev := MenuBlock.new()
+	var ev_cb := func(): _go("res://scenes/events.tscn", false)
+	if lvl < Profile.LV_FRIENDLY:
+		ev_cb = func():
+			toast_l.text = "Si sblocca al livello %d: corri e fai esperienza!" % Profile.LV_FRIENDLY
+			toast_t = 2.5
+	ev.setup("EVENTI", "Gare con regole speciali", Color("17a589"), "events", ev_cb)
+	ev.lock_level = Profile.LV_FRIENDLY if lvl < Profile.LV_FRIENDLY else 0
+	ev.custom_minimum_size = Vector2(270, 140)
+	ev.appear_delay = 0.15 + (defs.size() + 1) * 0.09
+	grid.add_child(ev)
+	blocks.append(ev)
 
 	toast_l = Label.new()
 	toast_l.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
@@ -771,6 +784,37 @@ func _open_settings() -> void:
 			Game.set(q[2], x)
 			pct.text = "%d%%" % roundi(x * 100)
 			Game.apply_audio())
+
+	# ---- notifiche (sul telefono, solo se il giocatore le accende)
+	var nt := Label.new()
+	nt.text = "NOTIFICHE"
+	nt.add_theme_font_size_override("font_size", 16)
+	nt.add_theme_color_override("font_color", Color("ff8a1f"))
+	a.add_child(nt)
+	var nh := HBoxContainer.new()
+	a.add_child(nh)
+	var nl := Label.new()
+	nl.text = "Lavori in officina finiti"
+	nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	nl.add_theme_font_size_override("font_size", 20)
+	nh.add_child(nl)
+	var non := UI.Switch.new()
+	non.button_pressed = Game.notify_on
+	nh.add_child(non)
+	var nd := Label.new()
+	nd.text = "Un avviso sul telefono quando una miglioria del garage è pronta."
+	nd.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	nd.custom_minimum_size.x = 340
+	nd.add_theme_font_size_override("font_size", 14)
+	nd.add_theme_color_override("font_color", Color("8fa3b8"))
+	a.add_child(nd)
+	non.toggled.connect(func(x: bool):
+		Game.notify_on = x
+		var n := GData.notifier()
+		if x and n != null:
+			n.call("askPermission")   # Android 13+: chiede il permesso la prima volta
+		GData.notify_sync())
+
 
 	# ---- grafica
 	var g := _settings_card(cols, "GRAFICA")
@@ -1081,6 +1125,14 @@ class MenuBlock extends Control:
 				draw_arc(c + Vector2(0, -s * 0.35), s * 0.42, PI, TAU, 16, w, 4.0, true)
 				draw_rect(bag, w)
 				_star(c + Vector2(0, s * 0.25), s * 0.35, d)
+			"events":
+				# calendario con la stella
+				var cr := Rect2(c + Vector2(-s * 0.85, -s * 0.7), Vector2(s * 1.7, s * 1.55))
+				draw_rect(cr, w)
+				draw_rect(Rect2(cr.position, Vector2(cr.size.x, s * 0.42)), d)
+				for kx in [-0.45, 0.45]:
+					draw_line(c + Vector2(s * kx, -s * 0.95), c + Vector2(s * kx, -s * 0.5), w, 5.0)
+				_star(c + Vector2(0, s * 0.32), s * 0.42, d)
 			"friendly":
 				# bandiera a scacchi
 				draw_line(c + Vector2(-s * 0.8, s), c + Vector2(-s * 0.8, -s), w, 4.0)

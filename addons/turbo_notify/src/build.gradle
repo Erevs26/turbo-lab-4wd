@@ -1,0 +1,27 @@
+plugins {
+    id 'com.android.library' version '8.6.1'
+}
+
+android {
+    namespace 'com.turbolab4wd.notify'
+    compileSdk 36
+    defaultConfig {
+        minSdk 24
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    // la libreria di Godot c'è già nell'APK: serve solo per compilare
+    compileOnly 'org.godotengine:godot:4.7.2.stable'
+}
+
+// copia l'AAR dove lo prende l'export di Godot
+tasks.register('copyAar', Copy) {
+    dependsOn 'assembleRelease'
+    from layout.buildDirectory.file('outputs/aar/turbo_notify-release.aar')
+    into '../bin'
+}

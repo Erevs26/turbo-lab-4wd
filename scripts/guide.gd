@@ -39,10 +39,10 @@ const STEPS := [
 		"say": "Il freno è un pattino sotto la coda: quando premi FRENO striscia sulla pista.",
 		"why": "Senza freno la macchina frena solo col motore, cioè poco. Un freno forte pesa di più. Puoi saltare questo passo."},
 	{"id": "body", "tab": "carrozzeria", "cat": "carrozzeria", "title": "Monta la carrozzeria",
-		"say": "Ora la parte più bella: la carrozzeria! Scegli forma e colore.",
+		"say": "Ora la parte più bella: la carrozzeria! Scegli la forma; il colore lo darai nella cabina di verniciatura.",
 		"why": "Una forma affilata va più forte in rettilineo. Una forma con alettone tiene meglio in curva."},
-	{"id": "bench", "tab": "montaggio", "keys": [], "title": "Prova sul rullo",
-		"say": "Proviamola! Premi PROVA SUL RULLO e guarda come va, senza rischi.",
+	{"id": "bench", "tab": "analisi", "keys": [], "title": "Prova sul rullo",
+		"say": "Proviamola! Apri ANALISI (il grafico in alto), scegli Prova sul rullo e premi PROVA SUL RULLO.",
 		"why": "Sul rullo la macchina gira sul posto: vedi la velocità, il calore della scheda e la batteria. Se qualcosa non va, lo scopri qui e non in gara."},
 ]
 

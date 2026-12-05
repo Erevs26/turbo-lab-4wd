@@ -27,9 +27,7 @@ const GarageTut = preload("res://scripts/garage_tutorial.gd")
 signal pc_opened(screen: Control)
 signal pc_closed
 
-const DRIVE_SPEED := 2.3
-const PAINT_COLORS := ["ff8a1f", "ffd23f", "e53935", "c2185b", "8e44ad", "3949ab", "1e88e5", "00acc1",
-	"2ecc71", "558b2f", "f5f5f5", "9e9e9e", "263238", "6d4c41", "ff7043", "b2ff59"]
+const DRIVE_SPEED := 3.6
 const STICKER_COLORS := ["ffffff", "111111", "ffd23f", "ff8a1f", "e53935", "1e88e5", "2ecc71", "8e44ad", "00e5ff", "c0c0c0"]
 const TIRE_TIPS := {
 	"ti_med": "Va bene su tutte le piste",
@@ -115,6 +113,8 @@ var pending_reset := -1
 var paint_tabs := {}
 var paint_pages := {}
 var finish_btns := {}
+var paint_cans: Array = []
+var paint_picker: ColorPickerButton
 var sticker_btns := {}
 var size_slider: HSlider
 var rot_slider: HSlider
@@ -316,7 +316,7 @@ func _drive(c: Dictionary, route: Array, then: String, delay := 0.0) -> void:
 	for sg in route:
 		var curve := GP.curve_of(sg)
 		var length := curve.get_baked_length()
-		list.append({"curve": curve, "len": length, "dur": length / DRIVE_SPEED + 0.5, "rev": sg["rev"]})
+		list.append({"curve": curve, "len": length, "dur": length / DRIVE_SPEED + 0.2, "rev": sg["rev"]})
 	c["segs"] = list
 	c["seg_t"] = 0.0
 	c["delay"] = delay
@@ -328,7 +328,7 @@ func _drive(c: Dictionary, route: Array, then: String, delay := 0.0) -> void:
 func _route_time(route: Array) -> float:
 	var t := 0.0
 	for sg in route:
-		t += GP.curve_of(sg).get_baked_length() / DRIVE_SPEED + 0.5
+		t += GP.curve_of(sg).get_baked_length() / DRIVE_SPEED + 0.2
 	return t
 
 
@@ -880,7 +880,7 @@ func _build_ui() -> void:
 	chips.add_child(status_chip)
 	weight_chip = WeightChip.new()
 	weight_chip.pressed.connect(func():
-		_toast("Peso della macchina: massimo %d g" % int(Catalog.WEIGHT_LIMIT)))
+		_toast("Peso della macchina: massimo %d g" % int(BL.weight_limit())))
 	chips.add_child(weight_chip)
 
 	# in alto a destra: cantiere in corso e crediti
@@ -935,9 +935,9 @@ func _build_ui() -> void:
 	bottom_bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	bottom_bar.grow_vertical = Control.GROW_DIRECTION_BEGIN
 
-	paint_panel = _side_panel("VERNICE E LIVREA")
+	paint_panel = _side_panel("VERNICIATURA", "vernice")
 	_fill_paint(paint_panel.get_child(0))
-	tire_panel = _side_panel("GOMMISTA")
+	tire_panel = _side_panel("GOMMISTA", "gommista")
 	_fill_tires(tire_panel.get_child(0))
 
 	popup = PanelContainer.new()
@@ -978,7 +978,7 @@ func _build_ui() -> void:
 	add_child(confirm)
 
 
-func _side_panel(title: String) -> PanelContainer:
+func _side_panel(title: String, station := "") -> PanelContainer:
 	var p := PanelContainer.new()
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(0.07, 0.09, 0.13, 0.92)
@@ -998,21 +998,34 @@ func _side_panel(title: String) -> PanelContainer:
 	p.offset_right = -14
 	p.offset_top = 14
 	p.offset_bottom = -14
+	p.clip_contents = true
 	p.visible = false
 	add_child(p)
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 10)
 	p.add_child(v)
 	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 10)
 	v.add_child(h)
+	# nome della postazione e il suo livello (si migliora al PC)
+	var tv := VBoxContainer.new()
+	tv.add_theme_constant_override("separation", 0)
+	tv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.add_child(tv)
 	var t := Label.new()
 	t.text = title
-	t.add_theme_font_size_override("font_size", 24)
-	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	h.add_child(t)
+	t.add_theme_font_size_override("font_size", 20 if title.length() > 14 else 24)
+	t.clip_text = true
+	tv.add_child(t)
+	if station != "":
+		var lvb := LevelBadge.new()
+		lvb.station = station
+		tv.add_child(lvb)
+		p.set_meta("badge", lvb)
 	var done := Button.new()
 	done.text = "FATTO ✓"
 	done.custom_minimum_size = Vector2(110, 42)
+	done.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	done.pressed.connect(_leave_station)
 	h.add_child(done)
 	return p
@@ -1059,24 +1072,37 @@ func _fill_paint(v: VBoxContainer) -> void:
 		b.pressed.connect(func(): _show_paint_page(id))
 		tabs.add_child(b)
 		paint_tabs[id] = b
-	# --- colore
+	# --- colore: bombolette spray; finiture e colori speciali si sbloccano migliorando la cabina
+	var pscroll := ScrollContainer.new()
+	pscroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	pscroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	v.add_child(pscroll)
 	var pc := VBoxContainer.new()
 	pc.add_theme_constant_override("separation", 10)
-	v.add_child(pc)
-	paint_pages["color"] = pc
+	pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pscroll.add_child(pc)
+	paint_pages["color"] = pscroll
 	_section(pc, "Colore della carrozzeria")
 	var grid := GridContainer.new()
-	grid.columns = 8
-	grid.add_theme_constant_override("h_separation", 8)
-	grid.add_theme_constant_override("v_separation", 8)
+	grid.columns = 6
+	grid.add_theme_constant_override("h_separation", 6)
+	grid.add_theme_constant_override("v_separation", 6)
 	pc.add_child(grid)
-	var group := ButtonGroup.new()
-	for hx in PAINT_COLORS:
-		var b := _swatch(Color(hx))
-		b.button_group = group
-		var col := Color(hx)
-		b.pressed.connect(func(): _set_paint(col))
-		grid.add_child(b)
+	for pc_def in GD.PAINT_SPRAYS:
+		var can := SprayCan.new()
+		can.col = Color(pc_def[0])
+		can.need = int(pc_def[1])
+		can.tooltip_text = str(pc_def[2]) + ("" if can.need <= GD.lv("vernice") else " · cabina al livello %d" % can.need)
+		var col := Color(pc_def[0])
+		var need := int(pc_def[1])
+		can.pressed.connect(func():
+			if need > GD.lv("vernice"):
+				_toast("Colore speciale: migliora la cabina di verniciatura al livello %d (al PC)" % need)
+				sfx.play("bad")
+				return
+			_set_paint(col))
+		grid.add_child(can)
+		paint_cans.append(can)
 	var cpb := ColorPickerButton.new()
 	cpb.text = "Altro colore…"
 	cpb.custom_minimum_size = Vector2(0, 40)
@@ -1084,8 +1110,32 @@ func _fill_paint(v: VBoxContainer) -> void:
 	cpb.color = Game.body_color
 	cpb.color_changed.connect(func(c: Color): _set_paint(c))
 	pc.add_child(cpb)
+	paint_picker = cpb
+	var pl_lock := Label.new()
+	pl_lock.add_theme_font_size_override("font_size", 13)
+	pl_lock.add_theme_color_override("font_color", Color("7f93a8"))
+	pl_lock.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	pc.add_child(pl_lock)
+	paint_picker.set_meta("lock", pl_lock)
 	var gx := CheckButton.new()
 	gx.text = "Grafica di serie"
+	# stile proprio: senza, prendeva quello dei pulsanti arancioni e al passaggio del mouse il testo spariva
+	var gsb := StyleBoxFlat.new()
+	gsb.bg_color = Color(1, 1, 1, 0.06)
+	gsb.set_corner_radius_all(10)
+	gsb.content_margin_left = 12
+	gsb.content_margin_right = 8
+	gsb.content_margin_top = 8
+	gsb.content_margin_bottom = 8
+	var ghb := gsb.duplicate() as StyleBoxFlat
+	ghb.bg_color = Color(1, 1, 1, 0.12)
+	for st in ["normal", "pressed", "focus", "disabled"]:
+		gx.add_theme_stylebox_override(st, gsb if st != "focus" else StyleBoxEmpty.new())
+	gx.add_theme_stylebox_override("hover", ghb)
+	gx.add_theme_stylebox_override("hover_pressed", ghb)
+	for c in ["font_color", "font_hover_color", "font_pressed_color", "font_hover_pressed_color", "font_focus_color"]:
+		gx.add_theme_color_override(c, Color("e8eef5"))
+	gx.add_theme_font_size_override("font_size", 16)
 	gx.button_pressed = Game.body_gfx
 	gx.toggled.connect(func(on: bool):
 		Game.body_gfx = on
@@ -1094,29 +1144,27 @@ func _fill_paint(v: VBoxContainer) -> void:
 	_section(pc, "Finitura")
 	var fg := GridContainer.new()
 	fg.columns = 3
-	fg.add_theme_constant_override("h_separation", 8)
-	fg.add_theme_constant_override("v_separation", 8)
+	fg.add_theme_constant_override("h_separation", 6)
+	fg.add_theme_constant_override("v_separation", 6)
 	pc.add_child(fg)
 	for id in Look.FINISHES:
 		var b := Button.new()
-		b.text = Look.FINISHES[id]["name"]
-		if not Shop.owns_finish(id):
-			b.text += " · Negozio"
-			b.disabled = true
-			b.tooltip_text = "Si compra al Negozio"
 		b.toggle_mode = true
 		b.theme_type_variation = "CatButton"
-		b.custom_minimum_size = Vector2(110, 40)
+		b.custom_minimum_size = Vector2(112, 52)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.add_theme_font_size_override("font_size", 14)
 		var fid: String = id
 		b.pressed.connect(func(): _set_finish(fid))
 		fg.add_child(b)
 		finish_btns[id] = b
 	var tip := Label.new()
-	tip.text = "Trascina per girare intorno alla macchina, rotella o pizzico per avvicinarti."
+	tip.text = "Trascina per girare intorno alla macchina, rotella o pizzico per avvicinarti. Migliora la cabina al PC per avere finiture e colori speciali."
 	tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	tip.add_theme_color_override("font_color", Color("7f93a8"))
-	tip.add_theme_font_size_override("font_size", 14)
+	tip.add_theme_font_size_override("font_size", 13)
 	pc.add_child(tip)
+	_refresh_paint_locks()
 	# --- livrea
 	var pl := VBoxContainer.new()
 	pl.add_theme_constant_override("separation", 10)
@@ -1209,8 +1257,10 @@ func _show_paint_page(id: String) -> void:
 		(paint_tabs[k] as Button).set_pressed_no_signal(k == id)
 	if id != "livery":
 		_pick_tool("")
-	for f in finish_btns:
-		(finish_btns[f] as Button).set_pressed_no_signal(f == Game.body_finish)
+	_refresh_paint_locks()
+	for pn in [paint_panel, tire_panel]:
+		if pn and pn.has_meta("badge"):
+			(pn.get_meta("badge") as Control).queue_redraw()
 
 
 func _fill_tires(v: VBoxContainer) -> void:
@@ -1254,12 +1304,15 @@ func _fill_tires(v: VBoxContainer) -> void:
 		b.toggle_mode = true
 		b.theme_type_variation = "CatButton"
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.clip_text = true   # testo lungo: non deve allargare il pannello fuori dallo schermo
 		b.custom_minimum_size = Vector2(0, 62)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var grip := clampi(int(round((float(p["mu"]) - 0.7) / 0.55 * 5.0)), 1, 5)
 		b.text = "%s\nPresa %s  ·  Ø %d mm  ·  %d g\n%s" % [p["name"], "●".repeat(grip) + "○".repeat(5 - grip),
 			int(p["dia"]), int(p["weight"]), TIRE_TIPS.get(p["id"], "") if GD.owns_part(p["id"]) else "🔒 Da comprare al PC"]
 		b.add_theme_font_size_override("font_size", 13)
+		b.icon = load("res://scripts/bench_ui.gd").part_tex(p["id"])
+		b.add_theme_constant_override("icon_max_width", 52)
 		var pid: String = p["id"]
 		b.pressed.connect(func():
 			tire_pick = pid
@@ -1472,11 +1525,57 @@ func _set_paint(c: Color) -> void:
 
 
 func _set_finish(id: String) -> void:
+	var why := _finish_lock(id)
+	if why != "":
+		_toast(why)
+		sfx.play("bad")
+		for f in finish_btns:
+			(finish_btns[f] as Button).set_pressed_no_signal(f == Game.body_finish)
+		return
 	Game.body_finish = id
 	for f in finish_btns:
 		(finish_btns[f] as Button).set_pressed_no_signal(f == id)
 	sfx.play("blip")
 	_rebuild_active()
+
+
+## Perché una finitura non si può usare ancora ("" se si può).
+func _finish_lock(id: String) -> String:
+	var need := int(GD.FINISH_LV.get(id, 1))
+	if GD.lv("vernice") < need:
+		return "%s: migliora la cabina di verniciatura al livello %d (al PC)" % [Look.FINISHES[id]["name"], need]
+	if not Shop.owns_finish(id):
+		return "%s: si compra al Negozio" % Look.FINISHES[id]["name"]
+	return ""
+
+
+## Bombolette, finiture e colore libero secondo il livello della cabina.
+func _refresh_paint_locks() -> void:
+	var plv := GD.lv("vernice")
+	for can in paint_cans:
+		(can as SprayCan).locked = can.need > plv
+		can.queue_redraw()
+	for id in finish_btns:
+		var b := finish_btns[id] as Button
+		var need := int(GD.FINISH_LV.get(id, 1))
+		var nm: String = Look.FINISHES[id]["name"]
+		if plv < need:
+			b.text = "%s
+🔒 Livello %d" % [nm, need]
+			b.tooltip_text = "Cabina di verniciatura al livello %d" % need
+		elif not Shop.owns_finish(id):
+			b.text = "%s
+🔒 Negozio" % nm
+			b.tooltip_text = "Si compra al Negozio"
+		else:
+			b.text = nm
+			b.tooltip_text = nm
+		b.set_pressed_no_signal(id == Game.body_finish)
+	if paint_picker:
+		var open := plv >= GD.PAINT_PICKER_LV
+		paint_picker.visible = open
+		(paint_picker.get_meta("lock") as Label).visible = not open
+		(paint_picker.get_meta("lock") as Label).text = "🔒 Colore libero (qualsiasi tinta): cabina al livello %d" % GD.PAINT_PICKER_LV
 
 
 func _rebuild_active() -> void:
@@ -1819,7 +1918,7 @@ class WeightChip extends Button:
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 
 	func _draw() -> void:
-		var lim := Catalog.WEIGHT_LIMIT
+		var lim := BL.weight_limit()
 		var col := Color.WHITE
 		if grams > lim:
 			col = Icons.RED
@@ -1970,3 +2069,93 @@ class RaceButton extends Button:
 		draw_string(f, r.position + Vector2(72, h * 0.5 + 10), "CORRI", HORIZONTAL_ALIGNMENT_LEFT, -1, 28, Color.WHITE)
 		if not can_go:
 			UI.draw_ban(self, r.position + Vector2(r.size.x - 6, 8), 13.0)
+
+
+## Bomboletta spray di un colore della cabina: tappo, ugello, etichetta. Bloccata: grigia col lucchetto.
+class SprayCan extends Button:
+	var col := Color.WHITE
+	var need := 1
+	var locked := false
+	var hot := 0.0
+
+	func _init() -> void:
+		flat = true
+		focus_mode = Control.FOCUS_NONE
+		custom_minimum_size = Vector2(52, 74)
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+
+	func _process(delta: float) -> void:
+		var to := 1.0 if is_hovered() else 0.0
+		var on := Game.body_color.is_equal_approx(col)
+		if on:
+			to = 1.0
+		if absf(hot - to) > 0.01:
+			hot = move_toward(hot, to, delta * 6.0)
+			queue_redraw()
+
+	func _draw() -> void:
+		var on := Game.body_color.is_equal_approx(col) and not locked
+		var lift := -4.0 * hot
+		var w := 30.0
+		var x0 := (size.x - w) * 0.5
+		var top := 18.0 + lift
+		var body := Rect2(x0, top, w, size.y - top - 6.0)
+		if on:
+			var hl := StyleBoxFlat.new()
+			hl.bg_color = Color(1, 1, 1, 0.08)
+			hl.set_corner_radius_all(10)
+			hl.set_border_width_all(2)
+			hl.border_color = Color("ff8a1f")
+			draw_style_box(hl, Rect2(Vector2(1, 1), size - Vector2(2, 2)))
+		var c := col if not locked else col.lerp(Color("3a4552"), 0.75)
+		# ombra
+		draw_rect(Rect2(body.position + Vector2(3, 3), body.size), Color(0, 0, 0, 0.3))
+		# corpo con riflesso
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = c
+		sb.corner_radius_top_left = 7
+		sb.corner_radius_top_right = 7
+		sb.corner_radius_bottom_left = 4
+		sb.corner_radius_bottom_right = 4
+		draw_style_box(sb, body)
+		draw_rect(Rect2(body.position.x + 4, body.position.y + 6, 5, body.size.y - 12), Color(1, 1, 1, 0.28))
+		draw_rect(Rect2(body.position.x + w - 7, body.position.y + 4, 4, body.size.y - 8), Color(0, 0, 0, 0.18))
+		# etichetta
+		draw_rect(Rect2(body.position.x, body.position.y + body.size.y * 0.42, w, 11), Color(1, 1, 1, 0.85 if not locked else 0.3))
+		draw_rect(Rect2(body.position.x, body.position.y + body.size.y * 0.42 + 4, w, 3), Color(c, 0.9))
+		# spalla, tappo e ugello
+		var neck := Rect2(x0 + 6, top - 6, w - 12, 7)
+		draw_rect(neck, Color("c9d1d9") if not locked else Color("59636e"))
+		draw_rect(Rect2(x0 + 10, top - 12, w - 20, 7), Color("2b3138"))
+		draw_rect(Rect2(x0 + w - 11, top - 10, 5, 3), Color("2b3138"))
+		if on:
+			# spruzzo
+			for i in 6:
+				var a := -0.5 + i * 0.2
+				draw_circle(Vector2(x0 + w - 2 + 10 + i * 2.0, top - 9 + sin(a * 3.0) * 4.0), 1.6 + (i % 2), Color(col, 0.55))
+		if locked:
+			Icons.draw_icon(self, "lock", Vector2(size.x * 0.5, body.position.y + body.size.y * 0.72), 7.0, Color("c8d0d8"), Color("1c2733"))
+			var f := ThemeDB.fallback_font
+			draw_string(f, Vector2(0, body.position.y + 12), "Lv %d" % need, HORIZONTAL_ALIGNMENT_CENTER, size.x, 11, Color("ffd23f"))
+
+
+## Livello di una postazione del garage sotto il titolo del pannello: "Livello 2 · In ordine" e 5 tacche.
+class LevelBadge extends Control:
+	var station := ""
+
+	func _init() -> void:
+		custom_minimum_size = Vector2(0, 24)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func _draw() -> void:
+		var f := ThemeDB.fallback_font
+		var l := GD.lv(station)
+		var txt := "Livello %d · %s" % [l, GD.LV_NAMES[clampi(l, 1, GD.LV_NAMES.size() - 1)]]
+		draw_string(f, Vector2(0, 17), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color("ffd23f"))
+		var x := f.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x + 10
+		for i in GD.MAX_LV:
+			var r := Rect2(x + i * 14, 8, 10, 10)
+			var sb := StyleBoxFlat.new()
+			sb.set_corner_radius_all(3)
+			sb.bg_color = Color("ffd23f") if i < l else Color(1, 1, 1, 0.14)
+			draw_style_box(sb, r)

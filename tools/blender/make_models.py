@@ -859,22 +859,54 @@ def chassis(spec):
 
 K = 1.0 / 3.0
 
+# Valori PBR presi dal vero (colori lineari): vernici industriali spente e non metalliche,
+# acciaio vero metallico, legno e cartone opachi. Niente colori "pieni" da cartone animato.
 for _n, _v in {
-    "metal_red": ((0.55, 0.04, 0.03, 1), 0.3, 0.35, 0.0),
-    "metal_blue": ((0.03, 0.15, 0.55, 1), 0.3, 0.35, 0.0),
-    "metal_gray": ((0.35, 0.37, 0.4, 1), 0.5, 0.4, 0.0),
-    "metal_dark": ((0.08, 0.085, 0.09, 1), 0.5, 0.45, 0.0),
-    "steel": ((0.6, 0.62, 0.64, 1), 0.9, 0.3, 0.0),
-    "yellow": ((0.85, 0.6, 0.02, 1), 0.1, 0.45, 0.0),
-    "wood": ((0.45, 0.3, 0.17, 1), 0.0, 0.6, 0.0),
-    "board": ((0.62, 0.5, 0.33, 1), 0.0, 0.7, 0.0),
-    "cardboard": ((0.55, 0.4, 0.24, 1), 0.0, 0.85, 0.0),
-    "white": ((0.85, 0.86, 0.86, 1), 0.1, 0.4, 0.0),
-    "screen": ((0.1, 0.6, 0.3, 1), 0.0, 0.2, 1.5),
+    "metal_red": ((0.33, 0.045, 0.035, 1), 0.0, 0.42, 0.0),
+    "metal_blue": ((0.035, 0.095, 0.24, 1), 0.0, 0.42, 0.0),
+    "metal_gray": ((0.25, 0.26, 0.27, 1), 0.15, 0.5, 0.0),
+    "metal_dark": ((0.045, 0.047, 0.05, 1), 0.2, 0.55, 0.0),
+    "steel": ((0.56, 0.57, 0.58, 1), 1.0, 0.32, 0.0),
+    "yellow": ((0.6, 0.4, 0.03, 1), 0.0, 0.45, 0.0),
+    "wood": ((0.28, 0.17, 0.09, 1), 0.0, 0.6, 0.0),
+    "board": ((0.4, 0.3, 0.19, 1), 0.0, 0.82, 0.0),
+    "cardboard": ((0.4, 0.28, 0.16, 1), 0.0, 0.9, 0.0),
+    "white": ((0.68, 0.68, 0.66, 1), 0.0, 0.45, 0.0),
+    "screen": ((0.1, 0.5, 0.3, 1), 0.0, 0.2, 1.5),
     "lamp": ((1.0, 0.97, 0.9, 1), 0.0, 0.2, 3.0),
-    "green": ((0.05, 0.3, 0.1, 1), 0.3, 0.35, 0.0),
+    "green": ((0.035, 0.16, 0.06, 1), 0.0, 0.45, 0.0),
 }.items():
     MATS[_n] = _v
+
+
+def grime(objs, unit=K, seed=1, band=0.3):
+    """Sporco nei colori dei vertici, sopra l'AO: base annerita vicino al pavimento (30 cm),
+    chiazze di polvere tiepida e piccole differenze da pezzo a pezzo. unit = metri per unità."""
+    import random
+    for ob in objs:
+        me = ob.data
+        col = me.color_attributes.get("Col")
+        if col is None:
+            continue
+        rnd = random.Random(seed + len(me.vertices))
+        bias = {}
+        for poly in me.polygons:
+            for li in poly.loop_indices:
+                v = me.vertices[me.loops[li].vertex_index].co
+                z = v.z * (1.0 / unit) if unit > 0 else 1.0    # metri dal pavimento
+                low = max(0.0, min(1.0, 1.0 - z / band))
+                key = (round(v.x * 7), round(v.y * 7), round(v.z * 7))
+                if key not in bias:
+                    bias[key] = rnd.uniform(-1.0, 1.0)
+                b = bias[key]
+                c = list(col.data[li].color)
+                k = 1.0 - low * low * 0.3 + b * 0.04
+                # polvere: un velo caldo appena percettibile
+                warm = 1.0 - max(0.0, b) * 0.05 - low * 0.06
+                c[0] = c[0] * k
+                c[1] = c[1] * k * (0.5 + 0.5 * warm)
+                c[2] = c[2] * k * warm
+                col.data[li].color = (c[0], c[1], c[2], 1.0)
 
 
 def _finish_prop(name, parts, scale=K):
@@ -888,6 +920,8 @@ def _finish_prop(name, parts, scale=K):
 
 def save_prop(name, objs):
     bake_ao(objs)
+    grime(objs, K)
+    paint_labels(objs, K)
     export(os.path.join(OUT, "garage", name + ".glb"), objs)
 
 
@@ -916,233 +950,619 @@ def tire_m(pos, r=0.32, w=0.22, rot_axis="x", rim="metal_gray"):
     return ob
 
 
+# ---- attrezzi di supporto per le attrezzature (metri, coordinate Godot)
+
+LABELS = []      # etichette dipinte: (pos, size, colore, rot) -> colori dei vertici dopo l'AO
+
+
+def Cv(r, h, pos, m, axis="y", seg=20, bevel=0.0):
+    """Cilindro con gli spigoli smussati."""
+    ob = cyl("p", r, h, pos, m, axis=axis, seg=seg)
+    if bevel > 0.0:
+        md = ob.modifiers.new("bv", "BEVEL")
+        md.width = bevel
+        md.segments = 2
+        md.limit_method = "ANGLE"
+        apply_mods(ob)
+    return ob
+
+
+def tube(pts, r, m, seg=8):
+    """Tubo (cavo, manichetta) lungo una spezzata di punti Godot."""
+    bm = bmesh.new()
+    rings = []
+    prev_a = None
+    for i, p in enumerate(pts):
+        P = G(*p)
+        if i == 0:
+            t = G(*pts[1]) - P
+        elif i == len(pts) - 1:
+            t = P - G(*pts[i - 1])
+        else:
+            t = G(*pts[i + 1]) - G(*pts[i - 1])
+        t.normalize()
+        if prev_a is None:
+            up = Vector((0, 0, 1)) if abs(t.z) < 0.9 else Vector((1, 0, 0))
+            a = t.cross(up).normalized()
+        else:
+            a = (prev_a - t * prev_a.dot(t)).normalized()
+        b = t.cross(a).normalized()
+        prev_a = a
+        rings.append([bm.verts.new(P + (a * math.cos(2 * math.pi * k / seg) + b * math.sin(2 * math.pi * k / seg)) * r) for k in range(seg)])
+    for i in range(len(rings) - 1):
+        for k in range(seg):
+            bm.faces.new((rings[i][k], rings[i][(k + 1) % seg], rings[i + 1][(k + 1) % seg], rings[i + 1][k]))
+    return new_obj("tube", bm, [m])
+
+
+def bez(a, b, c, n=10):
+    """Curva morbida (Bézier quadratica) tra a e c passando vicino a b."""
+    out = []
+    for i in range(n + 1):
+        t = i / n
+        out.append(tuple((1 - t) ** 2 * a[k] + 2 * (1 - t) * t * b[k] + t * t * c[k] for k in range(3)))
+    return out
+
+
+def bolt(pos, axis="z", r=0.009):
+    return C(r, 0.008, pos, "steel", axis=axis, seg=6)
+
+
+def label(size, pos, col, rot=(0, 0, 0), m="white"):
+    """Targhetta o striscia dipinta: una lamina sottile che dopo l'AO prende il colore col."""
+    LABELS.append((pos, size, col, rot))
+    return B(size, pos, m, rot=rot, bevel=0.0)
+
+
+def paint_labels(objs, scale):
+    """Colora i vertici delle targhette (dentro la loro lamina), tenendo l'ombra cotta."""
+    from mathutils import Euler
+    if not LABELS:
+        return
+    tests = []
+    for pos, size, col, rot in LABELS:
+        R = Euler((math.radians(rot[0]), math.radians(-rot[2]), math.radians(rot[1]))).to_matrix()
+        tests.append((G(*pos), R.transposed(), (size[0] * 0.5 + 1e-4, size[2] * 0.5 + 1e-4, size[1] * 0.5 + 1e-4), col))
+    for ob in objs:
+        me = ob.data
+        col = me.color_attributes.get("Col")
+        if col is None:
+            continue
+        for li, lp in enumerate(me.loops):
+            p = me.vertices[lp.vertex_index].co / scale
+            for c0, Rt, hs, lc in tests:
+                q = Rt @ (p - c0)
+                if abs(q.x) <= hs[0] and abs(q.y) <= hs[1] and abs(q.z) <= hs[2]:
+                    ao = col.data[li].color[0]
+                    col.data[li].color = (lc[0] * ao, lc[1] * ao, lc[2] * ao, 1.0)
+                    break
+    LABELS.clear()
+
+
+YEL = (1.0, 0.78, 0.1)
+BLK = (0.06, 0.06, 0.06)
+WHT = (1.0, 1.0, 1.0)
+BLU = (0.15, 0.35, 0.75)
+RED = (0.8, 0.1, 0.08)
+
+
+def hazard(pos, length, axis="x", w=0.05, n=10, h=0.003, rot=(0, 0, 0)):
+    """Striscia gialla e nera a bande."""
+    out = []
+    for i in range(n):
+        o = -length / 2 + (i + 0.5) * length / n
+        p = (pos[0] + o, pos[1], pos[2]) if axis == "x" else (pos[0], pos[1], pos[2] + o)
+        s = (length / n, h, w) if axis == "x" else (w, h, length / n)
+        out.append(label(s, p, YEL if i % 2 == 0 else BLK, rot=rot, m="yellow"))
+    return out
+
+
+def caster(pos, r=0.04, swivel=True):
+    """Ruota piroettante: piastra, forcella e ruota in gomma."""
+    x, y, z = pos
+    p = [B((r * 1.6, 0.008, r * 1.6), (x, y + r * 2.25, z), "metal_dark", bevel=0.002)]
+    if swivel:
+        p.append(Cv(r * 0.5, r * 0.3, (x, y + r * 2.05, z), "steel", seg=10))
+    for sx in (-1, 1):
+        p.append(B((0.006, r * 1.4, r * 0.9), (x + sx * r * 0.45, y + r * 1.35, z - r * 0.25), "metal_dark", bevel=0.002))
+    p.append(Cv(r, r * 0.7, (x, y + r, z - r * 0.3), "rubber", axis="x", seg=14, bevel=0.004))
+    p.append(C(r * 0.45, r * 0.75, (x, y + r, z - r * 0.3), "metal_gray", axis="x", seg=10))
+    return p
+
+
+def tire_t(pos, r=0.32, w=0.22, rot_axis="x", rim="metal_gray", seg=24, has_rim=True):
+    """Pneumatico con spalla arrotondata e scolpitura (scanalature), cerchio facoltativo."""
+    prof = [(r * 0.62, w * 0.44, "rubber"), (r * 0.8, w * 0.5, "rubber"), (r * 0.94, w * 0.47, "rubber"), (r, w * 0.38, "rubber"),
+            (r, w * 0.14, "rubber"), (r * 0.975, w * 0.11, "rubber"), (r * 0.975, -w * 0.11, "rubber"), (r, -w * 0.14, "rubber"),
+            (r, -w * 0.38, "rubber"), (r * 0.94, -w * 0.47, "rubber"), (r * 0.8, -w * 0.5, "rubber"), (r * 0.62, -w * 0.44, "rubber")]
+    parts = [lathe("tire", prof, seg, None, axis="x")]
+    if has_rim:
+        parts.append(lathe("rim", [(r * 0.62, w * 0.42, rim), (r * 0.6, w * 0.3, rim), (r * 0.25, w * 0.1, rim), (r * 0.08, w * 0.16, rim),
+                                   (r * 0.08, -w * 0.2, rim), (r * 0.6, -w * 0.3, rim), (r * 0.62, -w * 0.42, rim)], seg, None, axis="x"))
+    ob = join(parts, "tire")
+    if rot_axis == "z":
+        ob.rotation_euler = (0, 0, math.radians(90))
+    elif rot_axis == "y":
+        ob.rotation_euler = (0, math.radians(90), 0)
+    ob.location = G(*pos)
+    activate(ob)
+    bpy.ops.object.transform_apply(location=True, rotation=True)
+    return ob
+
+
+# ---- attrezzature (fronte verso +z, origine al centro della base, metri)
+
 def g_lift():
-    """Ponte a forbice incassato nel pavimento: due pedane a filo, niente colonne né bracci
-    che urtino la macchina. Accanto, la colonnina dei comandi."""
+    """Ponte a forbice incassato nel pavimento: due pedane a filo (la macchina ci passa sopra),
+    piastra mandorlata, rampe alle estremità, strisce di pericolo, tubo idraulico e colonnina dei comandi."""
     reset()
     p = []
     for sx in (-1, 1):
         x = sx * 1.29
-        p.append(B((0.72, 0.012, 4.9), (x, 0.004, 0), "metal_dark", bevel=0.0))
-        p.append(B((0.62, 0.016, 4.8), (x, 0.006, 0), "metal_gray", bevel=0.0))
-        for k in range(24):
-            p.append(B((0.56, 0.006, 0.03), (x, 0.016, -2.3 + k * 0.2), "metal_dark", bevel=0.0))
+        p.append(B((0.76, 0.006, 5.0), (x, 0.003, 0), "metal_dark", bevel=0.0))           # telaio della buca
+        p.append(B((0.64, 0.016, 4.7), (x, 0.01, 0), "metal_gray", bevel=0.004))           # pedana
+        for k in range(22):                                                                # mandorle
+            for j in range(3):
+                p.append(B((0.07, 0.004, 0.018), (x - 0.2 + j * 0.2, 0.019, -2.15 + k * 0.205 + (j % 2) * 0.1), "metal_gray",
+                           rot=(0, 45 if (k + j) % 2 else -45, 0), bevel=0.0))
         for sz in (-1, 1):
-            for k in range(6):
-                p.append(B((0.1, 0.007, 0.12), (x - 0.26 + k * 0.104, 0.0165, sz * 2.36), "yellow" if k % 2 else "metal_dark", bevel=0.0))
-    p.append(B((0.34, 1.15, 0.26), (6.2, 0.575, -5.4), "metal_blue", bevel=0.02))
-    p.append(B((0.26, 0.3, 0.02), (6.2, 0.95, -5.265), "metal_dark", bevel=0.005))
-    for k, m in enumerate(("green", "metal_red", "yellow")):
-        p.append(C(0.025, 0.03, (6.12 + k * 0.08, 0.98, -5.25), m, axis="z", seg=12))
+            p.append(B((0.62, 0.01, 0.2), (x, 0.012, sz * 2.42), "metal_gray", rot=(-sz * 4, 0, 0), bevel=0.003))
+            p += hazard((x, 0.0185, sz * 2.28), 0.6, "x", w=0.06, n=8)
+            for bx in (-0.26, 0.26):
+                p.append(bolt((x + bx, 0.018, sz * 2.2), axis="y"))
+        for ex in (-0.33, 0.33):
+            p.append(B((0.025, 0.012, 4.7), (x + ex, 0.009, 0), "metal_dark", bevel=0.003))
+    # tubo idraulico dalla colonnina alla buca
+    p.append(tube([(6.2, 0.05, -5.25), (6.0, 0.015, -5.1), (3.0, 0.015, -5.0), (1.75, 0.015, -4.6), (1.68, 0.015, -2.5)], 0.016, "rubber", seg=6))
+    # colonnina dei comandi
+    cx, cz = 6.2, -5.4
+    p.append(B((0.44, 0.02, 0.36), (cx, 0.01, cz), "metal_dark", bevel=0.004))
+    for bx in (-0.17, 0.17):
+        for bz in (-0.13, 0.13):
+            p.append(bolt((cx + bx, 0.022, cz + bz), axis="y"))
+    p.append(B((0.34, 1.12, 0.26), (cx, 0.58, cz), "metal_blue", bevel=0.025))
+    p.append(B((0.36, 0.05, 0.28), (cx, 1.16, cz), "metal_dark", bevel=0.015))
+    p.append(B((0.26, 0.34, 0.015), (cx, 0.9, cz + 0.135), "metal_dark", bevel=0.004))
+    p.append(label((0.12, 0.05, 0.004), (cx - 0.05, 1.0, cz + 0.144), (0.3, 0.9, 0.5), m="white"))
+    for k, (m, yy) in enumerate((("green", 0.88), ("metal_red", 0.88), ("yellow", 0.8))):
+        p.append(Cv(0.024, 0.03, (cx - 0.07 + k * 0.07, yy, cz + 0.15), m, axis="z", seg=12, bevel=0.004))
+    p.append(Cv(0.035, 0.03, (cx + 0.08, 1.02, cz + 0.15), "metal_red", axis="z", seg=16, bevel=0.008))   # emergenza
+    p.append(label((0.09, 0.09, 0.003), (cx + 0.08, 1.02, cz + 0.137), YEL, m="yellow"))
+    p.append(label((0.2, 0.08, 0.003), (cx, 0.5, cz + 0.132), WHT))
+    p.append(label((0.1, 0.09, 0.003), (cx, 0.36, cz + 0.132), YEL, m="yellow"))
+    for k in range(4):
+        p.append(B((0.2, 0.008, 0.004), (cx, 0.2 + k * 0.03, cz + 0.132), "metal_dark", bevel=0.0))
     save_prop("lift", [_finish_prop("lift", p)])
 
 
 def g_chest():
+    """Cassettiera da officina su ruote con soprammobile a coperchio."""
     reset()
-    p = [B((1.0, 0.95, 0.5), (0, 0.55, 0), "metal_red", bevel=0.02)]
-    hs = [0.12, 0.12, 0.12, 0.15, 0.18, 0.18]
+    p = [B((1.0, 0.9, 0.5), (0, 0.56, 0), "metal_red", bevel=0.012)]
+    hs = [0.1, 0.1, 0.12, 0.14, 0.18, 0.2]
     y = 1.0
     for h in hs:
         y -= h
-        p.append(B((0.94, h - 0.015, 0.02), (0, y + h / 2, 0.255), "metal_red", bevel=0.004))
-        p.append(B((0.6, 0.018, 0.03), (0, y + h - 0.035, 0.28), "steel", bevel=0.006))
-    # cassettiera superiore con coperchio
-    p.append(B((0.98, 0.4, 0.46), (0, 1.25, -0.01), "metal_red", bevel=0.02))
-    p.append(B((1.0, 0.05, 0.48), (0, 1.47, -0.01), "metal_red", bevel=0.015))
+        p.append(B((0.95, h - 0.012, 0.016), (0, y + h / 2, 0.256), "metal_red", bevel=0.004))
+        p.append(B((0.9, 0.022, 0.02), (0, y + h - 0.024, 0.27), "steel", bevel=0.006))           # maniglia in alluminio
+        p.append(label((0.1, 0.025, 0.003), (0.36, y + h / 2 - 0.01, 0.265), WHT))
+    p.append(B((1.04, 0.03, 0.54), (0, 0.105, 0), "metal_dark", bevel=0.006))
+    p.append(B((1.04, 0.025, 0.54), (0, 1.012, 0), "metal_dark", bevel=0.006))
+    # soprammobile
+    p.append(B((0.98, 0.38, 0.46), (0, 1.22, -0.01), "metal_red", bevel=0.012))
+    p.append(B((1.0, 0.04, 0.48), (0, 1.43, -0.01), "metal_red", bevel=0.012))
     for k in range(3):
-        p.append(B((0.92, 0.1, 0.02), (0, 1.12 + k * 0.12, 0.225), "metal_red", bevel=0.004))
-        p.append(B((0.5, 0.015, 0.02), (0, 1.15 + k * 0.12, 0.24), "steel", bevel=0.005))
+        p.append(B((0.93, 0.095, 0.016), (0, 1.09 + k * 0.11, 0.222), "metal_red", bevel=0.003))
+        p.append(B((0.88, 0.018, 0.018), (0, 1.12 + k * 0.11, 0.235), "steel", bevel=0.005))
+    p.append(Cv(0.012, 0.02, (0, 1.4, 0.225), "chrome", axis="z", seg=10))                          # serratura
+    p.append(label((0.3, 0.06, 0.003), (0, 1.43, 0.232), WHT))
     for sx in (-1, 1):
+        p.append(tube([(sx * 0.5, 0.82, 0.12), (sx * 0.56, 0.82, 0.12), (sx * 0.56, 0.82, -0.12), (sx * 0.5, 0.82, -0.12)], 0.012, "steel", seg=8))
+        p.append(B((0.012, 0.4, 0.3), (sx * 0.502, 1.2, 0), "metal_dark", bevel=0.0))           # pannello forato sul fianco
         for sz in (-1, 1):
-            p.append(C(0.05, 0.04, (sx * 0.42, 0.05, sz * 0.18), "rubber", axis="x", seg=14))
-        p.append(B((0.03, 0.03, 0.4), (sx * 0.52, 0.85, 0), "steel", bevel=0.008))
+            p += caster((sx * 0.4, 0.0, sz * 0.17), 0.04)
     save_prop("chest", [_finish_prop("chest", p)])
 
 
 def g_bench():
+    """Banco da lavoro: piano in multistrato con bordo, gambe in tubolare, cassettiera,
+    ripiano, pannello forato con attrezzi, morsa e lampada."""
     reset()
-    p = [B((2.4, 0.06, 0.8), (0, 0.9, 0), "wood", bevel=0.01)]
+    p = [B((2.4, 0.045, 0.8), (0, 0.905, 0), "wood", bevel=0.006), B((2.4, 0.04, 0.012), (0, 0.9, 0.403), "steel", bevel=0.002)]
     for sx in (-1, 1):
         for sz in (-1, 1):
-            p.append(B((0.06, 0.88, 0.06), (sx * 1.15, 0.44, sz * 0.35), "metal_dark", bevel=0.005))
-    p.append(B((2.3, 0.03, 0.7), (0, 0.18, 0), "metal_gray"))
+            p.append(B((0.05, 0.86, 0.05), (sx * 1.15, 0.45, sz * 0.35), "metal_dark", bevel=0.006))
+            p.append(Cv(0.03, 0.02, (sx * 1.15, 0.01, sz * 0.35), "rubber", seg=10))
+        p.append(B((0.04, 0.04, 0.66), (sx * 1.15, 0.16, 0), "metal_dark", bevel=0.004))
+    for sz in (-1, 1):
+        p.append(B((2.26, 0.04, 0.04), (0, 0.85, sz * 0.35), "metal_dark", bevel=0.004))
+    p.append(B((2.26, 0.02, 0.68), (0, 0.19, 0), "metal_gray", bevel=0.004))
+    p.append(B((2.26, 0.04, 0.01), (0, 0.21, 0.345), "metal_gray", bevel=0.002))
     # cassettiera sotto il piano
-    p.append(B((0.55, 0.55, 0.7), (-0.85, 0.55, 0), "metal_gray", bevel=0.01))
+    p.append(B((0.55, 0.6, 0.7), (-0.82, 0.55, 0), "metal_gray", bevel=0.01))
     for k in range(3):
-        p.append(B((0.5, 0.15, 0.02), (-0.85, 0.37 + k * 0.17, 0.36), "metal_gray", bevel=0.004))
-        p.append(B((0.25, 0.015, 0.02), (-0.85, 0.42 + k * 0.17, 0.38), "steel", bevel=0.005))
-    # pannello forato con attrezzi
-    p.append(B((2.4, 1.1, 0.03), (0, 1.55, -0.39), "board", bevel=0.005))
-    cols = ["metal_red", "metal_blue", "yellow", "green", "metal_dark"]
-    for i in range(7):
-        p.append(B((0.04, 0.32 + (i % 3) * 0.06, 0.03), (-1.0 + i * 0.14, 1.55, -0.36), cols[i % 5], rot=(0, 0, (i - 3) * 4), bevel=0.008))
-    for i in range(5):
-        p.append(B((0.05, 0.25, 0.015), (0.2 + i * 0.12, 1.6, -0.36), "steel", rot=(0, 0, 12), bevel=0.006))
-    p.append(B((0.45, 0.04, 0.04), (0.95, 1.85, -0.35), "metal_dark"))
-    for i in range(4):
-        p.append(C(0.035, 0.03, (0.8 + i * 0.1, 1.8, -0.34), "metal_red", axis="z", seg=12))
+        p.append(B((0.52, 0.17, 0.015), (-0.82, 0.35 + k * 0.19, 0.356), "metal_gray", bevel=0.004))
+        p.append(B((0.3, 0.02, 0.022), (-0.82, 0.41 + k * 0.19, 0.37), "steel", bevel=0.005))
+        p.append(label((0.08, 0.03, 0.003), (-0.95, 0.37 + k * 0.19, 0.365), WHT))
+    # sotto: una cassetta e un fustino
+    p.append(B((0.5, 0.2, 0.28), (0.6, 0.3, 0.05), "metal_red", bevel=0.015))
+    p.append(tube([(0.42, 0.4, 0.05), (0.45, 0.46, 0.05), (0.75, 0.46, 0.05), (0.78, 0.4, 0.05)], 0.01, "metal_dark", seg=6))
+    p.append(Cv(0.12, 0.3, (0.0, 0.35, -0.1), "metal_blue", seg=18, bevel=0.01))
+    # pannello forato e attrezzi appesi
+    p.append(B((2.4, 1.0, 0.02), (0, 1.5, -0.39), "board", bevel=0.004))
+    for y in (1.0, 2.0):
+        p.append(B((2.44, 0.04, 0.04), (0, y, -0.39), "metal_dark", bevel=0.004))
+    for k in range(9):
+        L = 0.16 + k * 0.025
+        x = -1.05 + k * 0.075
+        p.append(B((0.02, L, 0.008), (x, 1.75 - L / 2, -0.37), "steel", bevel=0.002))
+        p.append(C(0.022, 0.008, (x, 1.75, -0.37), "steel", axis="z", seg=8))
+    for k, m in enumerate(("metal_red", "yellow", "metal_blue", "green", "metal_red", "metal_dark")):
+        x = -0.25 + k * 0.08
+        p.append(C(0.017, 0.11, (x, 1.62, -0.36), m, seg=8))
+        p.append(C(0.005, 0.14, (x, 1.49, -0.36), "steel", seg=6))
+    p.append(B((0.03, 0.3, 0.025), (0.35, 1.52, -0.36), "wood", bevel=0.006))                   # martello
+    p.append(B((0.12, 0.035, 0.035), (0.35, 1.68, -0.36), "steel", bevel=0.006))
+    for sx in (-1, 1):                                                                         # pinze
+        p.append(B((0.018, 0.2, 0.012), (0.52 + sx * 0.018, 1.55, -0.365), "metal_red", rot=(0, 0, sx * 6), bevel=0.004))
+    p.append(B((0.05, 0.12, 0.012), (0.52, 1.7, -0.365), "steel", bevel=0.004))
+    p.append(Cv(0.06, 0.035, (0.75, 1.6, -0.36), "yellow", axis="z", seg=16, bevel=0.006))        # metro
+    p.append(B((0.6, 0.02, 0.18), (0.75, 1.85, -0.3), "metal_dark", bevel=0.004))                 # mensolina
+    for k, m in enumerate(("metal_red", "metal_blue", "white", "yellow")):
+        p.append(C(0.04, 0.1, (0.52 + k * 0.1, 1.91, -0.3), m, seg=12))
+        p.append(label((0.06, 0.04, 0.003), (0.52 + k * 0.1, 1.9, -0.259), WHT, m=m))
     # morsa
-    p.append(B((0.2, 0.08, 0.3), (0.95, 0.97, 0.25), "metal_blue", bevel=0.01))
-    p.append(B((0.2, 0.14, 0.06), (0.95, 1.07, 0.15), "metal_blue", bevel=0.01))
-    p.append(B((0.2, 0.14, 0.06), (0.95, 1.07, 0.33), "metal_blue", bevel=0.01))
-    p.append(C(0.015, 0.3, (0.95, 1.05, 0.48), "steel", axis="z", seg=10))
+    p.append(B((0.18, 0.05, 0.22), (0.95, 0.95, 0.27), "metal_blue", bevel=0.012))
+    p.append(B((0.2, 0.12, 0.06), (0.95, 1.03, 0.16), "metal_blue", bevel=0.012))
+    p.append(B((0.2, 0.12, 0.06), (0.95, 1.03, 0.32), "metal_blue", bevel=0.012))
+    for zz in (0.19, 0.29):
+        p.append(B((0.19, 0.05, 0.008), (0.95, 1.06, zz), "steel", bevel=0.002))
+    p.append(C(0.012, 0.18, (0.95, 1.0, 0.42), "steel", axis="z", seg=8))
+    p.append(C(0.008, 0.22, (0.95, 1.0, 0.5), "steel", axis="x", seg=6))
+    for sx in (-1, 1):
+        p.append(Cv(0.014, 0.02, (0.95 + sx * 0.11, 1.0, 0.5), "steel", axis="x", seg=8))
     # lampada orientabile
-    p.append(C(0.015, 0.5, (-1.05, 1.18, -0.2), "metal_dark", seg=8))
-    p.append(C(0.08, 0.1, (-0.95, 1.42, -0.1), "metal_red", seg=16))
-    lamp = C(0.06, 0.01, (-0.95, 1.36, -0.1), "lamp", seg=16)
-    # piccoli oggetti: telaio smontato e scatola dei pezzi
-    p.append(B((0.5, 0.03, 0.25), (-0.2, 0.95, 0.1), "metal_dark"))
-    p.append(B((0.35, 0.1, 0.22), (0.4, 0.98, 0.12), "plastic_blue", bevel=0.01))
+    p.append(Cv(0.05, 0.02, (-1.05, 0.935, -0.25), "metal_dark", seg=14))
+    p.append(tube([(-1.05, 0.94, -0.25), (-1.05, 1.3, -0.25), (-0.95, 1.45, -0.05)], 0.012, "metal_dark", seg=6))
+    p.append(lathe("shade", [(0.02, 0.0, "metal_red"), (0.05, -0.04, "metal_red"), (0.085, -0.11, "metal_red")], 16, None, axis="y", center=(-0.95, 1.5, -0.03), closed=False))
+    lamp = C(0.075, 0.01, (-0.95, 1.395, -0.03), "lamp", seg=16)
+    # sul piano: telaio smontato, scatola dei pezzi, straccio
+    p.append(B((0.5, 0.03, 0.22), (-0.25, 0.94, 0.1), "metal_dark", bevel=0.006))
+    p.append(B((0.32, 0.09, 0.2), (0.35, 0.97, 0.12), "plastic_blue", bevel=0.012))
+    p.append(B((0.22, 0.015, 0.18), (-0.6, 0.935, 0.18), "cardboard", rot=(0, 20, 0), bevel=0.006))
     save_prop("bench", [_finish_prop("bench", p + [lamp])])
 
 
 def g_changer():
+    """Smontagomme: basamento con piatto autocentrante e quattro griffe, colonna ribaltabile
+    con braccio e testina, stallonatore sul fianco, tre pedali e gonfiatore con manometro."""
     reset()
-    p = [B((0.85, 0.75, 0.95), (0, 0.38, 0), "metal_red", bevel=0.04)]
-    p.append(C(0.32, 0.05, (0, 0.78, 0.05), "metal_gray", seg=32))
+    p = [B((0.8, 0.7, 0.88), (0, 0.37, -0.02), "metal_red", bevel=0.035)]
+    p.append(B((0.84, 0.05, 0.92), (0, 0.025, -0.02), "metal_dark", bevel=0.01))
+    p.append(B((0.78, 0.03, 0.86), (0, 0.73, -0.02), "metal_dark", bevel=0.012))
+    for x, z in ((-0.26, 0.3), (0.26, 0.3), (0.28, -0.3)):
+        p.append(B((0.16, 0.012, 0.12), (x, 0.748, z), "metal_gray", bevel=0.004))               # vaschette accessori
+    # piatto e griffe
+    p.append(Cv(0.31, 0.05, (0, 0.77, 0.03), "metal_gray", seg=32, bevel=0.008))
+    p.append(Cv(0.08, 0.04, (0, 0.81, 0.03), "steel", seg=16, bevel=0.006))
     for k in range(4):
-        a = math.pi / 2 * k
-        p.append(B((0.06, 0.06, 0.14), (math.cos(a) * 0.25, 0.83, 0.05 + math.sin(a) * 0.25), "steel", rot=(0, math.degrees(a), 0)))
-    p.append(tire_m((0, 0.92, 0.05), 0.3, 0.2, rot_axis="y"))
-    p.append(B((0.14, 1.2, 0.14), (0, 1.35, -0.42), "metal_red", bevel=0.02))
-    p.append(B((0.1, 0.1, 0.5), (0, 1.9, -0.2), "metal_dark", bevel=0.01))
-    p.append(B((0.08, 0.3, 0.08), (0, 1.75, 0.05), "metal_dark", bevel=0.01))
-    p.append(B((0.12, 0.08, 0.16), (0, 1.58, 0.05), "steel", bevel=0.01))
-    # stallonatore sul fianco
-    p.append(B((0.6, 0.06, 0.06), (0.62, 0.55, 0.0), "metal_dark", rot=(0, 0, 25)))
-    p.append(B((0.04, 0.2, 0.25), (0.9, 0.42, 0.0), "steel", bevel=0.01))
+        a = math.pi / 2 * k + math.pi / 4
+        cx, cz = math.cos(a) * 0.25, 0.03 + math.sin(a) * 0.25
+        p.append(B((0.04, 0.008, 0.2), (math.cos(a) * 0.18, 0.797, 0.03 + math.sin(a) * 0.18), "metal_dark", rot=(0, -math.degrees(a) + 90, 0), bevel=0.0))
+        p.append(B((0.07, 0.07, 0.11), (cx, 0.83, cz), "metal_dark", rot=(0, -math.degrees(a) + 90, 0), bevel=0.01))
+        p.append(B((0.03, 0.08, 0.02), (math.cos(a) * 0.205, 0.86, 0.03 + math.sin(a) * 0.205), "steel", rot=(0, -math.degrees(a) + 90, 0), bevel=0.004))
+    p.append(tire_t((0, 0.97, 0.03), 0.31, 0.2, rot_axis="y", rim="metal_gray"))
+    # colonna ribaltabile, braccio, asta esagonale e testina
+    p.append(B((0.24, 0.16, 0.24), (0, 0.82, -0.4), "metal_dark", bevel=0.02))
+    p.append(Cv(0.03, 0.3, (0, 0.86, -0.4), "steel", axis="x", seg=12))
+    p.append(B((0.16, 1.15, 0.16), (0, 1.47, -0.4), "metal_red", bevel=0.02))
+    p.append(B((0.2, 0.18, 0.22), (0, 2.08, -0.36), "metal_red", bevel=0.025))
+    p.append(B((0.085, 0.085, 0.62), (0, 2.03, -0.12), "steel", bevel=0.01))
+    p.append(B((0.14, 0.2, 0.14), (0, 2.0, 0.12), "metal_red", bevel=0.02))
+    p.append(C(0.03, 0.75, (0, 1.6, 0.12), "steel", seg=6))
+    p.append(B((0.07, 0.09, 0.1), (0, 1.2, 0.12), "metal_dark", bevel=0.015))
+    p.append(B((0.03, 0.04, 0.1), (0.03, 1.15, 0.17), "trim", rot=(25, 0, 0), bevel=0.008))
+    p.append(B((0.03, 0.12, 0.03), (0.09, 2.02, 0.17), "metal_dark", bevel=0.006))            # leva di bloccaggio
+    p.append(Cv(0.02, 0.04, (0.09, 2.09, 0.17), "trim", seg=10))
+    p.append(tube([(0, 0.95, -0.49), (0, 1.5, -0.5), (0.0, 2.15, -0.45)], 0.01, "rubber", seg=6))
+    # stallonatore: braccio, pala e cilindro pneumatico
+    p.append(B((0.05, 0.4, 0.05), (0.42, 0.55, -0.3), "metal_dark", bevel=0.008))
+    p.append(B((0.05, 0.05, 0.62), (0.58, 0.5, -0.02), "metal_dark", rot=(-20, -25, 0), bevel=0.008))
+    p.append(B((0.03, 0.2, 0.14), (0.7, 0.4, 0.24), "steel", rot=(0, -25, 0), bevel=0.01))
+    p.append(B((0.05, 0.25, 0.3), (0.41, 0.3, 0.12), "rubber", bevel=0.01))                  # tampone
+    p.append(Cv(0.055, 0.34, (0.55, 0.45, -0.38), "metal_gray", axis="x", seg=16, bevel=0.008))
+    p.append(C(0.015, 0.2, (0.78, 0.45, -0.38), "steel", axis="x", seg=8))
+    # pedali
     for k in range(3):
-        p.append(B((0.1, 0.03, 0.12), (-0.2 + k * 0.2, 0.06, 0.5), "metal_dark", bevel=0.008))
-    p.append(C(0.05, 0.03, (0.35, 0.65, 0.48), "white", axis="z", seg=16))
+        x = -0.2 + k * 0.2
+        p.append(B((0.03, 0.1, 0.03), (x, 0.08, 0.43), "metal_dark", bevel=0.005))
+        p.append(B((0.11, 0.025, 0.16), (x, 0.06, 0.52), "metal_dark", rot=(10, 0, 0), bevel=0.006))
+        for r in range(3):
+            p.append(B((0.09, 0.006, 0.01), (x, 0.075 + r * 0.005, 0.47 + r * 0.04), "steel", rot=(10, 0, 0), bevel=0.0))
+    # gonfiatore con manometro e tubo a spirale
+    p.append(Cv(0.055, 0.035, (-0.3, 0.6, 0.44), "steel", axis="z", seg=20, bevel=0.006))
+    p.append(label((0.08, 0.08, 0.003), (-0.3, 0.6, 0.459), WHT, m="white"))
+    p.append(tube(bez((-0.3, 0.55, 0.44), (-0.34, 0.2, 0.62), (-0.2, 0.1, 0.5), 10), 0.009, "rubber", seg=6))
+    # targhe
+    p.append(label((0.3, 0.07, 0.003), (0.1, 0.62, 0.42), WHT))
+    p.append(label((0.12, 0.1, 0.003), (0.28, 0.45, 0.42), YEL, m="yellow"))
     save_prop("changer", [_finish_prop("changer", p)])
 
 
 def g_balancer():
+    """Equilibratrice: corpo con vaschetta dei pesi, console col display, albero con flangia
+    e ruota montata, cofano di protezione incernierato, braccio di misura e pedale del freno."""
     reset()
-    p = [B((0.75, 0.85, 0.6), (0, 0.43, 0), "metal_gray", bevel=0.03)]
-    p.append(B((0.7, 0.35, 0.12), (0, 1.1, -0.25), "metal_dark", rot=(-15, 0, 0), bevel=0.02))
-    p.append(B((0.5, 0.22, 0.02), (0, 1.12, -0.18), "screen", rot=(-15, 0, 0)))
-    p.append(C(0.035, 0.5, (-0.6, 0.65, 0), "steel", axis="x", seg=14))
-    p.append(tire_m((-0.75, 0.65, 0), 0.3, 0.2))
-    hood = lathe("hood", [(0.42, -0.15, "metal_red"), (0.42, 0.15, "metal_red"), (0.4, 0.15, "metal_red"), (0.4, -0.15, "metal_red")], 32, None, axis="x", center=(-0.75, 0.65, 0))
-    cut = B((1, 1, 2), (-0.75, 0.25, 0), "metal_red", bevel=0)
+    p = [B((0.72, 0.8, 0.6), (0, 0.42, 0), "metal_gray", bevel=0.03)]
+    p.append(B((0.76, 0.04, 0.64), (0, 0.02, 0), "metal_dark", bevel=0.008))
+    p.append(B((0.7, 0.05, 0.5), (0.0, 0.845, 0.03), "metal_dark", bevel=0.012))
+    for i in range(6):
+        for j in range(2):
+            p.append(B((0.1, 0.01, 0.2), (-0.27 + i * 0.108, 0.873, -0.08 + j * 0.22), "metal_gray", bevel=0.002))
+            if (i + j) % 2 == 0:
+                p.append(B((0.03, 0.012, 0.016), (-0.27 + i * 0.108, 0.883, -0.08 + j * 0.22), "steel", bevel=0.002))
+    p.append(B((0.68, 0.36, 0.08), (0, 1.1, -0.25), "metal_dark", rot=(-15, 0, 0), bevel=0.02))
+    p.append(B((0.48, 0.2, 0.012), (-0.03, 1.12, -0.205), "screen", rot=(-15, 0, 0), bevel=0.003))
+    for k in range(4):
+        p.append(label((0.04, 0.025, 0.004), (0.26, 1.18 - k * 0.045, -0.205 + k * 0.012), (0.3, 0.3, 0.3) if k else RED, rot=(-15, 0, 0), m="metal_dark"))
+    p.append(label((0.26, 0.06, 0.003), (0.0, 0.62, 0.302), WHT))
+    p.append(label((0.36, 0.012, 0.003), (0.0, 0.7, 0.302), BLU))
+    # albero, flangia, ghiera e ruota
+    p.append(Cv(0.09, 0.08, (-0.4, 0.65, 0), "metal_dark", axis="x", seg=20, bevel=0.01))
+    p.append(Cv(0.11, 0.025, (-0.45, 0.65, 0), "steel", axis="x", seg=24, bevel=0.004))
+    p.append(C(0.022, 0.48, (-0.66, 0.65, 0), "steel", axis="x", seg=10))
+    p.append(tire_t((-0.6, 0.65, 0), 0.3, 0.2, rim="steel"))
+    p.append(Cv(0.05, 0.05, (-0.75, 0.65, 0), "metal_dark", axis="x", seg=12, bevel=0.006))
+    for k in range(2):
+        p.append(B((0.025, 0.14, 0.025), (-0.76, 0.65, 0), "metal_dark", rot=(k * 90, 0, 0), bevel=0.006))
+    # cofano a mezzo cilindro con cerniera dietro
+    hood = lathe("hood", [(0.4, -0.16, "metal_red"), (0.42, -0.14, "metal_red"), (0.42, 0.14, "metal_red"), (0.4, 0.16, "metal_red"),
+                          (0.385, 0.16, "metal_red"), (0.385, -0.16, "metal_red")], 32, None, axis="x", center=(-0.6, 0.65, 0))
+    cut = B((1, 1, 2), (-0.6, 0.2, 0.0), "metal_red", rot=(-35, 0, 0), bevel=0)
     boolean(hood, cut)
     p.append(hood)
+    p.append(B((0.06, 0.06, 0.5), (-0.36, 0.95, -0.24), "metal_dark", rot=(-35, 0, 0), bevel=0.008))
+    p.append(Cv(0.03, 0.08, (-0.36, 0.82, -0.32), "steel", axis="x", seg=10))
+    # braccio di misura e pedale
+    p.append(C(0.012, 0.25, (-0.37, 0.4, 0.15), "steel", axis="x", seg=8))
+    p.append(B((0.04, 0.02, 0.04), (-0.5, 0.4, 0.15), "trim", bevel=0.005))
+    p.append(B((0.14, 0.025, 0.12), (0.15, 0.04, 0.37), "metal_dark", rot=(10, 0, 0), bevel=0.006))
     save_prop("balancer", [_finish_prop("balancer", p)])
 
 
 def g_compressor():
+    """Compressore su carrello: serbatoio con fondi bombati e saldature, motore alettato,
+    testata della pompa, pressostato con manometri, ruote, maniglia e tubo a spirale."""
     reset()
-    p = [lathe("tank", [(0.0, -0.6, "metal_red"), (0.18, -0.58, "metal_red"), (0.23, -0.5, "metal_red"), (0.23, 0.5, "metal_red"),
-                         (0.18, 0.58, "metal_red"), (0.0, 0.6, "metal_red")], 28, None, axis="x", center=(0, 0.33, 0))]
-    p.append(C(0.12, 0.3, (-0.15, 0.68, 0), "metal_dark", axis="x"))
-    p.append(B((0.25, 0.25, 0.08), (0.2, 0.68, 0.1), "metal_red", bevel=0.02))
-    p.append(C(0.05, 0.02, (0.4, 0.6, 0.15), "white", axis="z", seg=16))
+    m = "metal_red"
+    prof = [(0.0, -0.6, m), (0.14, -0.585, m), (0.21, -0.545, m), (0.235, -0.48, m), (0.235, -0.3, m), (0.24, -0.29, m),
+            (0.235, -0.28, m), (0.235, 0.28, m), (0.24, 0.29, m), (0.235, 0.3, m), (0.235, 0.48, m), (0.21, 0.545, m),
+            (0.14, 0.585, m), (0.0, 0.6, m)]
+    p = [lathe("tank", prof, 28, None, axis="x", center=(0, 0.33, 0))]
+    p.append(label((0.3, 0.14, 0.003), (-0.05, 0.36, 0.236), WHT))
+    p.append(label((0.12, 0.03, 0.003), (-0.05, 0.27, 0.234), YEL, m="yellow"))
+    p.append(C(0.015, 0.05, (0.3, 0.09, 0), "steel", seg=8))                                     # scarico condensa
     for sx in (-1, 1):
-        p.append(C(0.09, 0.05, (sx * 0.35, 0.09, 0.2), "rubber", axis="z", seg=16))
-        p.append(B((0.06, 0.12, 0.35), (sx * 0.35, 0.12, 0), "metal_dark"))
-    p.append(B((0.03, 0.03, 0.5), (-0.62, 0.65, 0), "steel", rot=(0, 90, 0)))
-    for k in range(10):
-        a = k * 0.8
-        p.append(C(0.012, 0.09, (0.75 + math.cos(a) * 0.12, 0.02 + k * 0.012, math.sin(a) * 0.12), "yellow", axis="x", seg=6))
+        p.append(B((0.04, 0.1, 0.34), (sx * 0.38, 0.13, 0), "metal_dark", bevel=0.006))
+    for sz in (-1, 1):
+        p.append(Cv(0.1, 0.05, (0.38, 0.1, sz * 0.25), "rubber", axis="z", seg=18, bevel=0.01))
+        p.append(Cv(0.05, 0.055, (0.38, 0.1, sz * 0.25), "metal_gray", axis="z", seg=12))
+    p.append(C(0.012, 0.56, (0.38, 0.1, 0), "steel", axis="z", seg=8))
+    p.append(B((0.05, 0.08, 0.06), (-0.45, 0.04, 0), "rubber", bevel=0.01))
+    p.append(tube([(0.45, 0.3, -0.18), (0.62, 0.55, -0.18), (0.66, 0.78, -0.18), (0.66, 0.78, 0.18), (0.62, 0.55, 0.18), (0.45, 0.3, 0.18)], 0.014, "steel", seg=8))
+    p.append(Cv(0.02, 0.3, (0.66, 0.78, 0), "rubber", axis="z", seg=10))
+    # motore e pompa
+    p.append(B((0.62, 0.02, 0.26), (-0.05, 0.575, 0), "metal_dark", bevel=0.004))
+    p.append(Cv(0.12, 0.28, (-0.2, 0.7, 0), "metal_dark", axis="x", seg=20, bevel=0.01))
+    for k in range(6):
+        p.append(Cv(0.128, 0.012, (-0.31 + k * 0.045, 0.7, 0), "metal_dark", axis="x", seg=20))
+    p.append(Cv(0.13, 0.05, (-0.36, 0.7, 0), "metal_gray", axis="x", seg=20, bevel=0.01))       # copriventola
+    p.append(Cv(0.08, 0.2, (0.08, 0.72, 0), "metal_gray", seg=16, bevel=0.01))
+    for k in range(5):
+        p.append(Cv(0.11, 0.01, (0.08, 0.66 + k * 0.03, 0), "metal_gray", seg=16))
+    p.append(B((0.14, 0.04, 0.14), (0.08, 0.84, 0), "metal_dark", bevel=0.01))
+    p.append(tube(bez((0.08, 0.84, 0.05), (0.2, 0.9, 0.1), (0.25, 0.55, 0.12), 8), 0.01, "steel", seg=6))
+    # pressostato, manometri, rubinetto
+    p.append(B((0.12, 0.12, 0.08), (0.3, 0.68, 0.06), "metal_red", bevel=0.012))
+    p.append(B((0.05, 0.04, 0.02), (0.3, 0.76, 0.06), "metal_dark", bevel=0.006))
+    for k, x in enumerate((0.22, 0.38)):
+        p.append(Cv(0.04, 0.025, (x, 0.62, 0.12), "steel", axis="z", seg=16, bevel=0.004))
+        p.append(label((0.06, 0.06, 0.003), (x, 0.62, 0.134), WHT, m="white"))
+    p.append(Cv(0.02, 0.05, (0.3, 0.58, 0.14), "yellow", axis="z", seg=8))
+    # tubo giallo arrotolato per terra, accanto
+    pts = []
+    for k in range(73):
+        a = k / 72 * math.pi * 2 * 3
+        rr = 0.13 + 0.015 * (k / 72)
+        pts.append((0.85 + math.cos(a) * rr, 0.015 + k * 0.0006, 0.05 + math.sin(a) * rr))
+    p.append(tube(pts, 0.011, "yellow", seg=6))
+    p.append(tube(bez((0.3, 0.56, 0.14), (0.55, 0.05, 0.3), (0.72, 0.02, 0.1), 10), 0.011, "yellow", seg=6))
     save_prop("compressor", [_finish_prop("compressor", p)])
 
 
 def g_jack():
+    """Cric a carrello: fianchi sagomati, ruote anteriori in acciaio e piroettanti dietro,
+    braccio con piattello, pompa idraulica e timone inclinato con impugnatura."""
     reset()
-    p = [B((0.3, 0.12, 0.8), (0, 0.11, 0), "metal_red", bevel=0.015)]
+    p = []
     for sx in (-1, 1):
-        p.append(C(0.05, 0.04, (sx * 0.17, 0.05, -0.3), "metal_dark", axis="x", seg=14))
-        p.append(C(0.06, 0.05, (sx * 0.12, 0.06, 0.32), "metal_dark", axis="x", seg=14))
-    p.append(B((0.12, 0.08, 0.5), (0, 0.22, -0.2), "metal_red", rot=(15, 0, 0), bevel=0.01))
-    p.append(C(0.07, 0.04, (0, 0.32, -0.42), "metal_dark", seg=16))
-    p.append(C(0.02, 1.0, (0, 0.55, 0.75), "steel", axis="z", seg=8))
-    jack = _finish_prop("jack", p)
-    # il manico va inclinato
-    save_prop("jack", [jack])
+        p.append(B((0.02, 0.13, 0.78), (sx * 0.14, 0.12, 0.0), "metal_red", bevel=0.008))
+        p.append(B((0.022, 0.06, 0.3), (sx * 0.14, 0.2, 0.2), "metal_red", bevel=0.008))
+        p.append(Cv(0.05, 0.035, (sx * 0.12, 0.05, -0.32), "steel", axis="x", seg=16, bevel=0.005))
+        p += caster((sx * 0.12, 0.0, 0.33), 0.035)
+    p.append(B((0.28, 0.015, 0.3), (0, 0.19, 0.22), "metal_red", bevel=0.004))
+    p.append(C(0.012, 0.32, (0, 0.05, -0.32), "steel", axis="x", seg=8))
+    # braccio e piattello
+    for sx in (-1, 1):
+        p.append(B((0.02, 0.06, 0.56), (sx * 0.07, 0.19, -0.1), "metal_red", rot=(14, 0, 0), bevel=0.006))
+    p.append(Cv(0.07, 0.035, (0, 0.27, -0.39), "metal_dark", seg=18, bevel=0.006))
+    for k in range(3):
+        p.append(B((0.12, 0.008, 0.012), (0, 0.29, -0.43 + k * 0.04), "steel", bevel=0.0))
+    p.append(Cv(0.035, 0.22, (0, 0.13, 0.05), "metal_dark", axis="z", seg=12, bevel=0.005))       # cilindro
+    p.append(Cv(0.028, 0.1, (0, 0.16, 0.25), "steel", seg=12, bevel=0.004))                       # pompa
+    p.append(Cv(0.012, 0.05, (0.05, 0.12, 0.3), "chrome", axis="x", seg=8))                       # valvola
+    # timone inclinato
+    p.append(B((0.07, 0.07, 0.1), (0, 0.2, 0.38), "metal_red", rot=(-35, 0, 0), bevel=0.01))
+    p.append(tube([(0, 0.22, 0.4), (0, 0.55, 0.62), (0, 0.85, 0.82)], 0.014, "steel", seg=8))
+    p.append(tube([(0, 0.85, 0.82), (0, 0.97, 0.9)], 0.02, "rubber", seg=8))
+    p.append(label((0.004, 0.05, 0.2), (0.151, 0.13, 0.0), WHT, m="metal_red"))
+    p.append(label((0.004, 0.05, 0.2), (-0.151, 0.13, 0.0), WHT, m="metal_red"))
+    save_prop("jack", [_finish_prop("jack", p)])
 
 
 def g_cart():
+    """Carrello portautensili a tre vaschette con bordi, montanti, maniglione e ruote,
+    con cassetta degli attrezzi, bombolette e straccio."""
     reset()
     p = []
     for y in (0.15, 0.5, 0.85):
-        p.append(B((0.7, 0.03, 0.45), (0, y, 0), "metal_blue", bevel=0.005))
+        p.append(B((0.7, 0.02, 0.45), (0, y, 0), "metal_blue", bevel=0.004))
         for sx in (-1, 1):
-            p.append(B((0.02, 0.06, 0.45), (sx * 0.35, y + 0.03, 0), "metal_blue"))
+            p.append(B((0.015, 0.06, 0.45), (sx * 0.343, y + 0.03, 0), "metal_blue", bevel=0.003))
+        for sz in (-1, 1):
+            p.append(B((0.7, 0.06, 0.015), (0, y + 0.03, sz * 0.218), "metal_blue", bevel=0.003))
     for sx in (-1, 1):
         for sz in (-1, 1):
-            p.append(C(0.012, 0.85, (sx * 0.34, 0.47, sz * 0.21), "steel", seg=8))
-            p.append(C(0.04, 0.03, (sx * 0.3, 0.04, sz * 0.18), "rubber", axis="x", seg=12))
-    p.append(B((0.2, 0.08, 0.12), (0.15, 0.9, 0.05), "metal_red", bevel=0.01))
-    for i in range(5):
-        p.append(C(0.02, 0.06, (-0.2 + i * 0.05, 0.53, 0.0), "steel", seg=8))
+            p.append(C(0.012, 0.85, (sx * 0.33, 0.5, sz * 0.205), "steel", seg=8))
+            p += caster((sx * 0.29, 0.0, sz * 0.17), 0.035)
+    p.append(tube([(0.36, 0.86, -0.15), (0.45, 0.9, -0.15), (0.45, 0.9, 0.15), (0.36, 0.86, 0.15)], 0.012, "steel", seg=8))
+    p.append(Cv(0.018, 0.26, (0.45, 0.9, 0), "rubber", axis="z", seg=10))
+    # cassetta degli attrezzi
+    p.append(B((0.3, 0.1, 0.16), (-0.12, 0.92, 0.0), "metal_red", bevel=0.01))
+    p.append(B((0.31, 0.03, 0.17), (-0.12, 0.985, 0.0), "metal_red", bevel=0.008))
+    p.append(tube([(-0.2, 1.0, 0), (-0.18, 1.04, 0), (-0.06, 1.04, 0), (-0.04, 1.0, 0)], 0.007, "metal_dark", seg=6))
+    for k in range(5):
+        p.append(Cv(0.015, 0.03, (0.12 + k * 0.035, 0.885, 0.1), "chrome", seg=8))
+    for k, m in enumerate(("metal_red", "metal_blue", "white")):
+        p.append(Cv(0.028, 0.16, (-0.2 + k * 0.07, 0.6, -0.08), m, seg=12, bevel=0.004))
+        p.append(Cv(0.02, 0.025, (-0.2 + k * 0.07, 0.69, -0.08), "trim", seg=10))
+    p.append(B((0.16, 0.03, 0.12), (0.15, 0.53, 0.05), "white", rot=(0, 15, 0), bevel=0.012))
+    p.append(label((0.2, 0.05, 0.003), (0, 0.205, 0.226), WHT, m="metal_blue"))
     save_prop("cart", [_finish_prop("cart", p)])
 
 
 def g_wrench():
+    """Avvitatore pneumatico: corpo, impugnatura a pistola, grilletto, bussola e attacco dell'aria."""
     reset()
-    p = [B((0.08, 0.16, 0.06), (0, 0.08, 0), "metal_dark", bevel=0.01), B((0.1, 0.07, 0.22), (0, 0.17, -0.06), "yellow", bevel=0.015)]
-    p.append(C(0.025, 0.08, (0, 0.17, -0.2), "steel", axis="z", seg=10))
+    p = [Cv(0.045, 0.2, (0, 0.17, -0.05), "yellow", axis="z", seg=14, bevel=0.01)]
+    p.append(Cv(0.04, 0.05, (0, 0.17, 0.07), "metal_dark", axis="z", seg=14, bevel=0.008))
+    p.append(B((0.05, 0.14, 0.06), (0, 0.09, 0.02), "metal_dark", rot=(-12, 0, 0), bevel=0.015))
+    p.append(B((0.02, 0.035, 0.015), (0, 0.12, -0.025), "trim", bevel=0.004))
+    p.append(Cv(0.012, 0.03, (0, 0.025, 0.03), "steel", seg=8))
+    p.append(C(0.012, 0.04, (0, 0.17, -0.17), "steel", axis="z", seg=4))
+    p.append(Cv(0.025, 0.06, (0, 0.17, -0.21), "chrome", axis="z", seg=12, bevel=0.004))
+    p.append(tube(bez((0, 0.012, 0.03), (0.05, 0.005, 0.15), (0.15, 0.008, 0.2), 6), 0.009, "yellow", seg=6))
     save_prop("wrench", [_finish_prop("wrench", p)])
 
 
 def g_rack():
+    """Scaffale per gomme: montanti con piastre e controventi, correnti gialli e due tubi
+    d'appoggio per piano, gomme con scolpitura (alcune col cerchio)."""
     reset()
     p = []
     for sx in (-1, 1):
         for sz in (-1, 1):
-            p.append(B((0.06, 2.0, 0.06), (sx * 1.2, 1.0, sz * 0.3), "metal_blue"))
+            p.append(B((0.06, 2.0, 0.06), (sx * 1.2, 1.0, sz * 0.3), "metal_blue", bevel=0.006))
+            p.append(B((0.12, 0.01, 0.12), (sx * 1.2, 0.005, sz * 0.3), "metal_blue", bevel=0.002))
+            for y in (0.4, 1.2, 1.8):
+                p.append(label((0.012, 0.06, 0.004), (sx * 1.2, y, sz * 0.332), (0.1, 0.1, 0.1), m="metal_blue"))
+        for y0, y1 in ((0.2, 0.95), (0.95, 0.2), (1.1, 1.9)):
+            p.append(tube([(sx * 1.2, y0, -0.28), (sx * 1.2, y1, 0.28)], 0.012, "metal_blue", seg=6))
     for y in (0.15, 1.05):
         for sz in (-1, 1):
-            p.append(B((2.45, 0.08, 0.05), (0, y, sz * 0.3), "yellow"))
+            p.append(B((2.45, 0.08, 0.05), (0, y, sz * 0.3), "yellow", bevel=0.006))
+        for sz in (-0.13, 0.13):
+            p.append(C(0.016, 2.36, (0, y + 0.05, sz), "steel", axis="x", seg=8))
+    p.append(label((0.3, 0.05, 0.003), (0, 1.05, 0.327), BLK, m="yellow"))
     for lvl, y in enumerate((0.19, 1.09)):
         for k in range(6):
-            p.append(tire_m((-1.0 + k * 0.4, y + 0.31, 0), 0.31, 0.21, rim="steel" if (k + lvl) % 2 else "metal_gray"))
+            rim = (k + lvl) % 3 != 0
+            p.append(tire_t((-1.0 + k * 0.4, y + 0.3, 0), 0.31, 0.21, rim="steel" if (k + lvl) % 2 else "metal_gray", seg=16, has_rim=rim))
     save_prop("rack", [_finish_prop("rack", p)])
 
 
 def g_lockers():
+    """Armadietti metallici su zoccolo: ante con feritoie, maniglia con lucchetto, targhetta col numero."""
     reset()
-    p = []
+    p = [B((1.62, 0.08, 0.48), (0, 0.04, 0), "metal_dark", bevel=0.006), B((1.64, 0.03, 0.52), (0, 1.9, 0), "metal_gray", bevel=0.008)]
     for i in range(4):
         x = -0.6 + i * 0.4
-        p.append(B((0.39, 1.85, 0.5), (x, 0.93, 0), "metal_gray", bevel=0.01))
-        for k in range(4):
-            p.append(B((0.22, 0.015, 0.01), (x, 1.6 + k * 0.04, 0.255), "metal_dark"))
-        p.append(B((0.02, 0.15, 0.03), (x + 0.13, 1.0, 0.26), "steel", bevel=0.005))
+        p.append(B((0.395, 1.8, 0.5), (x, 0.98, 0), "metal_gray", bevel=0.006))
+        p.append(B((0.36, 1.74, 0.012), (x, 0.98, 0.252), "metal_gray", bevel=0.004))
+        for k in range(5):
+            p.append(label((0.2, 0.012, 0.004), (x, 1.62 + k * 0.035, 0.259), (0.12, 0.12, 0.12), m="metal_gray"))
+            p.append(label((0.2, 0.012, 0.004), (x, 0.24 + k * 0.035, 0.259), (0.12, 0.12, 0.12), m="metal_gray"))
+        p.append(B((0.025, 0.16, 0.03), (x + 0.13, 1.0, 0.268), "steel", bevel=0.006))
+        p.append(label((0.07, 0.04, 0.004), (x, 1.5, 0.259), WHT, m="metal_gray"))
+        if i % 2 == 0:
+            p.append(B((0.03, 0.035, 0.012), (x + 0.13, 0.88, 0.285), "yellow", bevel=0.004))
+            p.append(lathe("shackle", [(0.009, 0.0, "steel"), (0.012, 0.0, "steel")], 8, None, axis="x", center=(x + 0.13, 0.91, 0.285)))
     save_prop("lockers", [_finish_prop("lockers", p)])
 
 
 def g_shelf():
+    """Scaffalatura in acciaio a quattro ripiani con montanti a L forati, scatoloni col nastro,
+    contenitori blu, latte di vernice e taniche."""
     reset()
+    import random
+    rnd = random.Random(4)
     p = []
     for sx in (-1, 1):
         for sz in (-1, 1):
-            p.append(B((0.04, 2.0, 0.04), (sx * 0.9, 1.0, sz * 0.25), "metal_gray"))
-    for y in (0.1, 0.6, 1.1, 1.6):
-        p.append(B((1.85, 0.03, 0.54), (0, y, 0), "metal_gray"))
-    import random
-    rnd = random.Random(4)
+            p.append(B((0.04, 2.0, 0.006), (sx * 0.9, 1.0, sz * 0.25 - sz * 0.017), "metal_gray", bevel=0.0))
+            p.append(B((0.006, 2.0, 0.04), (sx * 0.9 - sx * 0.017, 1.0, sz * 0.25), "metal_gray", bevel=0.0))
+            p.append(B((0.06, 0.01, 0.06), (sx * 0.9, 0.005, sz * 0.25), "metal_dark", bevel=0.002))
+    for y in (0.1, 0.6, 1.1, 1.6, 1.98):
+        p.append(B((1.84, 0.02, 0.52), (0, y, 0), "metal_gray", bevel=0.003))
+        p.append(B((1.84, 0.04, 0.01), (0, y + 0.01, 0.26), "metal_gray", bevel=0.002))
     for y in (0.12, 0.62, 1.12, 1.62):
-        x = -0.8
+        x = -0.82
         while x < 0.7:
-            w = rnd.uniform(0.25, 0.45)
-            h = rnd.uniform(0.18, 0.4)
-            p.append(B((w, h, 0.42), (x + w / 2, y + 0.015 + h / 2, 0), "cardboard" if rnd.random() < 0.7 else "plastic_blue", bevel=0.008))
+            kind = rnd.random()
+            if kind < 0.5:
+                w, h = rnd.uniform(0.25, 0.42), rnd.uniform(0.18, 0.38)
+                p.append(B((w, h, 0.42), (x + w / 2, y + h / 2, 0), "cardboard", bevel=0.006))
+                p.append(label((0.06, h * 0.995 + 0.004, 0.43), (x + w / 2, y + h / 2, 0), (0.75, 0.7, 0.58), m="cardboard"))
+                p.append(label((w * 0.4, 0.06, 0.003), (x + w * 0.4, y + h * 0.6, 0.212), WHT, m="cardboard"))
+            elif kind < 0.75:
+                w, h = 0.22, 0.16
+                p.append(B((w, h, 0.4), (x + w / 2, y + h / 2, 0), "plastic_blue", bevel=0.01))
+                p.append(B((w * 0.8, h * 0.5, 0.02), (x + w / 2, y + h * 0.75, 0.2), "trim", bevel=0.004))
+            else:
+                w = 0.36
+                for k in range(2):
+                    p.append(Cv(0.08, 0.17, (x + 0.09 + k * 0.18, y + 0.085, 0.05), "steel", seg=14, bevel=0.006))
+                    p.append(label((0.12, 0.08, 0.12), (x + 0.09 + k * 0.18, y + 0.085, 0.05), (rnd.random(), rnd.random() * 0.6, 0.2), m="steel"))
+                h = 0.17
             x += w + 0.04
     save_prop("shelf", [_finish_prop("shelf", p)])
 
 
 def g_drums():
+    """Tre fusti da 200 litri su una vasca di contenimento grigliata, con tappi, etichette
+    e una pompa a mano su quello dell'olio."""
     reset()
-    p = []
+    p = [B((1.95, 0.12, 0.72), (0, 0.06, 0), "yellow", bevel=0.01), B((1.88, 0.01, 0.66), (0, 0.125, 0), "metal_dark", bevel=0.0)]
+    for k in range(12):
+        p.append(B((0.012, 0.012, 0.64), (-0.88 + k * 0.16, 0.13, 0), "metal_gray", bevel=0.0))
     mats = ["metal_blue", "green", "metal_red"]
     for i in range(3):
         x = -0.65 + i * 0.65
         m = mats[i]
-        p.append(lathe("drum", [(0.0, 0.0, m), (0.29, 0.0, m), (0.3, 0.03, m), (0.3, 0.3, m), (0.31, 0.32, m), (0.3, 0.34, m), (0.3, 0.6, m),
-                                 (0.31, 0.62, m), (0.3, 0.64, m), (0.3, 0.88, m), (0.28, 0.9, m), (0.0, 0.9, m)], 28, None, axis="y", center=(x, 0, 0)))
-        p.append(C(0.04, 0.02, (x + 0.15, 0.905, 0.05), "metal_dark", seg=12))
+        y0 = 0.125
+        p.append(lathe("drum", [(0.0, y0, m), (0.28, y0, m), (0.3, y0 + 0.02, m), (0.295, y0 + 0.04, m), (0.29, y0 + 0.3, m), (0.305, y0 + 0.31, m),
+                                 (0.29, y0 + 0.33, m), (0.29, y0 + 0.58, m), (0.305, y0 + 0.59, m), (0.29, y0 + 0.61, m), (0.295, y0 + 0.86, m),
+                                 (0.3, y0 + 0.88, m), (0.28, y0 + 0.88, m), (0.0, y0 + 0.875, m)], 24, None, axis="y", center=(x, 0, 0)))
+        p.append(Cv(0.03, 0.015, (x + 0.17, y0 + 0.885, 0.05), "metal_dark", seg=8))
+        p.append(Cv(0.02, 0.015, (x - 0.17, y0 + 0.885, -0.05), "metal_dark", seg=8))
+        p.append(label((0.2, 0.18, 0.02), (x, y0 + 0.45, 0.285), WHT, m=m))
+        p.append(label((0.2, 0.03, 0.02), (x, y0 + 0.52, 0.2875), RED if i != 2 else YEL, m=m))
+    # pompa a mano sul fusto verde
+    x = 0.0
+    p.append(C(0.018, 0.5, (x + 0.17, 1.25, 0.05), "steel", seg=8))
+    p.append(B((0.08, 0.1, 0.06), (x + 0.17, 1.36, 0.05), "metal_dark", bevel=0.01))
+    p.append(B((0.25, 0.02, 0.02), (x + 0.3, 1.41, 0.05), "metal_dark", rot=(0, 0, 10), bevel=0.004))
+    p.append(tube(bez((x + 0.12, 1.36, 0.05), (x - 0.05, 1.45, 0.1), (x - 0.12, 1.25, 0.25), 6), 0.01, "rubber", seg=6))
     save_prop("drums", [_finish_prop("drums", p)])
 
 
@@ -1153,23 +1573,44 @@ def g_booth():
     w, d, h = 4.5, 7.2, 2.8
     objs = []
     for sx, nm in ((-1, "side_l"), (1, "side_r")):
-        p = [B((0.12, h, 0.12), (sx * w / 2, h / 2, sz * d / 2), "white") for sz in (-1, 0, 1)]
-        p.append(B((0.14, 0.14, d), (sx * w / 2, h, 0), "white"))
-        p.append(B((0.1, 0.35, d), (sx * w / 2, 0.18, 0), "white"))
-        for sz in (-1, 0, 1):
-            p.append(B((0.1, 1.5, 0.62), (sx * (w / 2 - 0.02), 1.6, sz * 2.3), "metal_gray"))
-            p.append(B((0.04, 1.36, 0.5), (sx * (w / 2 - 0.08), 1.6, sz * 2.3), "lamp", bevel=0.005))
-        p.append(B((0.02, h - 0.4, d - 0.2), (sx * w / 2, h / 2 + 0.15, 0), "glass", bevel=0.0))
+        x = sx * w / 2
+        p = [B((0.12, h, 0.12), (x, h / 2, sz * d / 2), "white", bevel=0.012) for sz in (-1, -0.5, 0, 0.5, 1)]
+        p.append(B((0.14, 0.16, d + 0.1), (x, h - 0.02, 0), "white", bevel=0.012))
+        p.append(B((0.1, 0.38, d), (x, 0.19, 0), "white", bevel=0.008))
+        p.append(B((0.11, 0.04, d), (x, 0.38, 0), "metal_gray", bevel=0.004))
+        for sz in (-1, 1):
+            zc = sz * d * 0.25
+            # plafoniera inclinata a 45 gradi in alto
+            p.append(B((0.3, 0.3, 1.55), (x - sx * 0.12, h - 0.25, zc), "metal_gray", rot=(0, 0, sx * 45), bevel=0.012))
+            p.append(B((0.02, 0.24, 1.45), (x - sx * 0.23, h - 0.36, zc), "lamp", rot=(0, 0, sx * 45), bevel=0.004))
+        p.append(B((0.02, h - 0.62, d - 0.2), (x, (h - 0.62) / 2 + 0.4, 0), "glass", bevel=0.0))
+        if sx > 0:
+            # porta di servizio e quadro comandi sul fianco destro
+            p.append(B((0.06, 2.0, 0.9), (x + 0.04, 1.4, -1.8), "metal_gray", bevel=0.01))
+            p.append(B((0.03, 0.25, 0.04), (x + 0.085, 1.4, -2.15), "steel", bevel=0.006))
+            p.append(B((0.15, 0.7, 0.5), (x + 0.1, 1.4, 1.6), "metal_gray", bevel=0.015))
+            for k, c in enumerate((RED, (0.2, 0.8, 0.3), YEL)):
+                p.append(Cv(0.03, 0.02, (x + 0.18, 1.6 - k * 0.1, 1.5), "white", axis="x", seg=10))
+                p.append(label((0.004, 0.06, 0.06), (x + 0.19, 1.6 - k * 0.1, 1.5), c))
+            p.append(label((0.004, 0.08, 0.3), (x + 0.176, 1.3, 1.68), YEL, m="white"))
         objs.append(_finish_prop(nm, p))
-    objs.append(_finish_prop("front", [B((w, 0.14, 0.14), (0, h, d / 2), "white")]))
-    p = [B((w, 0.14, 0.14), (0, h, -d / 2), "white"), B((w - 0.1, h - 0.1, 0.08), (0, h / 2, -d / 2 + 0.02), "metal_gray")]
+    p = [B((w + 0.1, 0.18, 0.14), (0, h - 0.02, d / 2), "white", bevel=0.012)]
+    p += hazard((0, h - 0.02, d / 2 + 0.072), w, "x", w=0.12, n=14, h=0.003, rot=(90, 0, 0))
+    objs.append(_finish_prop("front", p))
+    # parete di fondo: filtri di aspirazione, condotto e ventilatore sul retro
+    p = [B((w + 0.1, 0.18, 0.14), (0, h - 0.02, -d / 2), "white", bevel=0.012), B((w - 0.1, h - 0.1, 0.08), (0, h / 2, -d / 2 + 0.02), "metal_gray", bevel=0.01)]
     for i in range(3):
         for j in range(2):
-            x, y = -1.4 + i * 1.4, 0.7 + j * 1.1
-            p.append(B((1.2, 0.9, 0.04), (x, y, -d / 2 + 0.08), "metal_dark"))
-            for k in range(6):
-                p.append(B((1.1, 0.03, 0.03), (x, y - 0.36 + k * 0.145, -d / 2 + 0.11), "metal_gray", rot=(35, 0, 0), bevel=0.0))
-    p.append(B((1.0, 0.6, 1.2), (0, h + 0.25, -d / 2 - 0.4), "metal_gray", bevel=0.02))
+            xx, yy = -1.4 + i * 1.4, 0.75 + j * 1.15
+            p.append(B((1.26, 1.0, 0.05), (xx, yy, -d / 2 + 0.07), "metal_dark", bevel=0.01))
+            p.append(B((1.16, 0.9, 0.03), (xx, yy, -d / 2 + 0.09), "white", bevel=0.0))
+            for k in range(8):
+                p.append(B((1.12, 0.025, 0.03), (xx, yy - 0.4 + k * 0.115, -d / 2 + 0.11), "metal_gray", rot=(35, 0, 0), bevel=0.0))
+            p.append(label((1.16, 0.9, 0.032), (xx, yy, -d / 2 + 0.0905), (0.78, 0.74, 0.6) if j else (0.9, 0.88, 0.8), m="white"))
+    p.append(B((1.2, 0.7, 1.2), (0, h + 0.3, -d / 2 - 0.5), "metal_gray", bevel=0.03))
+    p.append(Cv(0.4, 0.8, (0, h + 0.9, -d / 2 - 0.5), "metal_gray", seg=20, bevel=0.02))
+    p.append(Cv(0.43, 0.06, (0, h + 1.3, -d / 2 - 0.5), "metal_dark", seg=20, bevel=0.01))
+    p.append(label((0.6, 0.25, 0.004), (0, h + 0.3, -d / 2 + 0.102), YEL, m="white"))
     objs.append(_finish_prop("back", p))
     save_prop("booth", objs)
 
@@ -1180,13 +1621,27 @@ def g_door():
     p = []
     for sx in (-1, 1):
         p.append(B((0.15, 3.2, 0.2), (sx * (w / 2 + 0.07), 1.6, 0), "metal_dark", bevel=0.01))
+        p.append(B((0.06, 3.1, 0.12), (sx * (w / 2 - 0.02), 1.55, 0), "steel", bevel=0.006))
+        for k in range(6):
+            p.append(label((0.15, 0.08, 0.004), (sx * (w / 2 + 0.07), 0.1 + k * 0.16, 0.101), YEL if k % 2 == 0 else BLK, m="metal_dark"))
     p.append(B((w + 0.5, 0.55, 0.55), (0, 3.4, 0), "metal_gray", bevel=0.03))
+    p.append(Cv(0.25, w + 0.3, (0, 3.4, -0.02), "metal_gray", axis="x", seg=18, bevel=0.01))
+    p.append(B((0.3, 0.2, 0.12), (w / 2 + 0.35, 1.3, 0.1), "metal_gray", bevel=0.015))
+    p.append(Cv(0.03, 0.02, (w / 2 + 0.35, 1.33, 0.165), "green", axis="z", seg=10))
+    p.append(Cv(0.03, 0.02, (w / 2 + 0.35, 1.25, 0.165), "metal_red", axis="z", seg=10))
     save_prop("door_frame", [_finish_prop("door_frame", p)])
     reset()
     s = []
     for k in range(16):
-        s.append(B((w, 0.18, 0.04), (0, 0.1 + k * 0.19, 0), "metal_gray" if k % 2 else "white", bevel=0.02))
-    s.append(B((w, 0.08, 0.06), (0, 0.04, 0.0), "rubber", bevel=0.01))
+        y = 0.1 + k * 0.19
+        s.append(B((w, 0.17, 0.035), (0, y, 0), "metal_gray" if k % 2 else "white", bevel=0.012))
+        s.append(B((w, 0.03, 0.045), (0, y + 0.09, 0), "metal_dark", bevel=0.008))
+        if k in (3, 9):
+            for i in range(6):
+                s.append(label((0.3, 0.04, 0.004), (-1.5 + i * 0.6, y, 0.019), (0.2, 0.25, 0.3), m="white" if k % 2 == 0 else "metal_gray"))
+    s.append(B((w, 0.08, 0.07), (0, 0.04, 0.0), "rubber", bevel=0.01))
+    s.append(B((0.3, 0.04, 0.06), (0, 0.18, 0.04), "steel", bevel=0.01))
+    s.append(Cv(0.025, 0.02, (0.35, 0.18, 0.03), "chrome", axis="z", seg=10))
     save_prop("door_slats", [_finish_prop("door_slats", s)])
 
 
@@ -1201,6 +1656,7 @@ def _bench_save(name, parts):
     ob = join(parts, name)
     smooth(ob, 35)
     bake_ao([ob])
+    grime([ob], 10.0, band=0.012)
     export(os.path.join(OUT, "bench", name + ".glb"), [ob])
 
 
@@ -1341,8 +1797,8 @@ def t_wall():
     _bench_save("wall", p)
 
 
-MATS["lcd"] = ((0.35, 0.42, 0.33, 1), 0.0, 0.25, 0.0)
-MATS["clear"] = ((0.55, 0.66, 0.72, 1), 0.0, 0.12, 0.0)
+MATS["lcd"] = ((0.3, 0.36, 0.28, 1), 0.0, 0.25, 0.0)
+MATS["clear"] = ((0.45, 0.52, 0.56, 1), 0.0, 0.15, 0.0)
 BENCH = [t_multimeter, t_solder, t_organizer, t_tools, t_lamp, t_wall]
 
 

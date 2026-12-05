@@ -27,7 +27,26 @@ func _ready() -> void:
 	left.add_child(lv)
 	var head := Head.new()
 	head.custom_minimum_size = Vector2(0, 104)
+	head.tooltip_text = "Cambia icona"
+	head.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	lv.add_child(head)
+	# icona del profilo: toccando il casco si sceglie un'altra icona
+	var picks := HBoxContainer.new()
+	picks.alignment = BoxContainer.ALIGNMENT_CENTER
+	picks.add_theme_constant_override("separation", 8)
+	picks.visible = false
+	lv.add_child(picks)
+	for i in Profile.AVATARS.size():
+		var b := AvatarPick.new()
+		b.idx = i
+		b.pressed.connect(func():
+			Game.avatar = i
+			Game.save_game()
+			picks.visible = false)
+		picks.add_child(b)
+	head.gui_input.connect(func(ev: InputEvent):
+		if (ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT) or (ev is InputEventScreenTouch and ev.pressed):
+			picks.visible = not picks.visible)
 	var bar := XpBar.new()
 	bar.custom_minimum_size = Vector2(0, 50)
 	lv.add_child(bar)
@@ -205,6 +224,13 @@ class Head extends Control:
 		var font := get_theme_default_font()
 		var c := Vector2(size.x * 0.5 - 110, size.y * 0.5 + sin(t * 2.0) * 3.0)
 		Profile.draw_avatar(self, c, 58.0, Game.avatar)
+		# matita: il casco si tocca per cambiare icona
+		var pc := c + Vector2(-46, 40)
+		draw_circle(pc, 17.0, Color("0b1a2b"))
+		draw_circle(pc, 14.0, Color("ff8a1f"))
+		var dir := Vector2(1, -1).normalized()
+		draw_line(pc - dir * 7.0, pc + dir * 6.0, Color.WHITE, 4.0)
+		draw_colored_polygon(PackedVector2Array([pc - dir * 7.0 + Vector2(-2, -2).rotated(0.0), pc - dir * 11.0, pc - dir * 7.0 + Vector2(2, 2)]), Color.WHITE)
 		# distintivo del livello sul casco
 		var bc := c + Vector2(44, 42)
 		draw_circle(bc, 24.0, Color("0b1a2b"))
@@ -336,3 +362,24 @@ class Shelf extends Control:
 			var w := font.get_string_size(nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
 			draw_string(font, Vector2(cx - w * 0.5, cy + rh * 0.3 + 18), nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12,
 				Ranked.color(i) if cnt > 0 else Color(1, 1, 1, 0.35))
+
+
+## Una delle icone da scegliere (casco colorato).
+class AvatarPick extends Button:
+	var idx := 0
+
+	func _init() -> void:
+		flat = true
+		focus_mode = Control.FOCUS_NONE
+		custom_minimum_size = Vector2(52, 52)
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+
+	func _process(_d: float) -> void:
+		queue_redraw()
+
+	func _draw() -> void:
+		var on: bool = Game.avatar == idx
+		var c := size * 0.5
+		if on:
+			draw_circle(c, 26.0, Color(1, 0.55, 0.12, 0.4))
+		Profile.draw_avatar(self, c, 21.0 if on or is_hovered() else 18.0, idx)
