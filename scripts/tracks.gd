@@ -226,7 +226,8 @@ static func unlocked(id: String) -> bool:
 	var STORY: Array = load("res://scripts/modes.gd").STORY
 	for i in STORY.size():
 		if STORY[i]["track"] == id:
-			return i <= Game.story_done
+			var game: Node = (Engine.get_main_loop() as SceneTree).root.get_node_or_null("Game")
+			return game == null or i <= int(game.get("story_done"))
 	return true
 
 
