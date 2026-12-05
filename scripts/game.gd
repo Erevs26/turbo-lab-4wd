@@ -71,6 +71,7 @@ var owned: Array = []        # oggetti comprati al negozio
 var garage := {}             # officina: livelli, lavori, boost, ricambi, arredi, skin (garage_data.gd)
 var track_skin := ""         # skin delle piste in uso ("" = originale)
 var news_seen := ""          # ultima versione di cui si sono lette le novità (megafono del menu)
+var events_won: Array = []   # eventi già vinti (il premio speciale si prende una volta sola)
 var mode := "free"           # "free" amichevole, "story", "ranked" torneo a gradi
 var mode_data := {}          # stato della modalità (capitolo, gare del torneo, punti)
 var active_slot := 0
@@ -78,6 +79,7 @@ var track_choice := "random"  # id della pista o "random"
 var race_track := ""          # pista della gara in corso
 var music_on := true
 var sfx_on := true
+var notify_on := false       # notifiche sul telefono (fine lavori in officina): le accende il giocatore
 var music_vol := 0.8         # 0..1
 var sfx_vol := 0.8
 # grafica: "alta", "media", "bassa" o "custom" (scelte una per una)
@@ -110,6 +112,7 @@ const DragScroll = preload("res://scripts/drag_scroll.gd")
 func _ready() -> void:
 	_setup_input()
 	load_game()
+	GD.notify_sync.call_deferred()   # rimette la notifica dei lavori (es. dopo un aggiornamento)
 	season_prize = load("res://scripts/seasons.gd").check()
 	apply_audio()
 	get_tree().node_added.connect(_on_node_added)
@@ -303,9 +306,11 @@ func load_game() -> void:
 	for s2 in slots:
 		BL.auto_wire(s2["build"])
 	_load_active()
-	level = str(data.get("level", "apprendista"))
 	story_done = int(data.get("story_done", 0))
 	tutorial_done = bool(data.get("tutorial_done", false))
+	# niente più livelli di aiuto da scegliere: manuale guidato nel tutorial, poi montaggio libero
+	# con Mastro Volt che parla solo quando lo chiami (i vecchi salvataggi "ingegnere" tornano qui)
+	level = "tecnico" if tutorial_done else "apprendista"
 	tut_step = str(data.get("tut", "done" if tutorial_done else "garage"))
 	bench_done = bool(data.get("bench_done", false))
 	skipped_steps = data.get("skipped", [])
@@ -338,9 +343,11 @@ func load_game() -> void:
 		_load_active()
 	track_skin = str(data.get("track_skin", ""))
 	news_seen = str(data.get("news_seen", ""))
+	events_won = data.get("events_won", [])
 	track_choice = str(data.get("track", "random"))
 	music_on = bool(data.get("music", true))
 	sfx_on = bool(data.get("sfx", true))
+	notify_on = bool(data.get("notify", false))
 	music_vol = clampf(float(data.get("music_vol", 0.8)), 0.0, 1.0)
 	sfx_vol = clampf(float(data.get("sfx_vol", 0.8)), 0.0, 1.0)
 	gfx_preset = str(data.get("gfx_preset", "alta"))
@@ -393,12 +400,13 @@ func save_game() -> void:
 		"slots": slots, "active_slot": active_slot, "level": level,
 		"tutorial_done": tutorial_done, "tut": tut_step, "bench_done": bench_done,
 		"skipped": skipped_steps, "credits": credits, "track": track_choice, "music": music_on,
-		"sfx": sfx_on, "music_vol": music_vol, "sfx_vol": sfx_vol,
+		"sfx": sfx_on, "notify": notify_on, "music_vol": music_vol, "sfx_vol": sfx_vol,
 		"story_done": story_done, "gfx_preset": gfx_preset, "gfx": gfx,
 		"name": player_name, "avatar": avatar, "xp": xp, "tier": tier, "trophies": trophies,
 		"season": season, "season_races": season_races, "cups": cups, "season_log": season_log, "best_times": best_times,
 		"stats": stats, "daily": daily, "weekly": weekly, "ach_claimed": ach_claimed,
 		"owned": owned, "track_skin": track_skin, "garage": garage, "news_seen": news_seen,
+		"events_won": events_won,
 	}))
 
 
@@ -563,6 +571,7 @@ func get_theme() -> Theme:
 	t.set_stylebox("background", "ProgressBar", _box(Color("0f1822"), 6, 0))
 	t.set_stylebox("fill", "ProgressBar", _box(Color("ff8a1f"), 6, 0))
 	t.set_color("default_color", "RichTextLabel", Color("e8eef5"))
+	_tooltip_style(t)
 	_theme = t
 	return t
 
@@ -627,8 +636,27 @@ func get_light_theme() -> Theme:
 	sbg.bg_color = Color(0, 0, 0, 0)
 	sbg.content_margin_left = 6
 	t.set_stylebox("scroll", "VScrollBar", sbg)
+	_tooltip_style(t)
 	_light_theme = t
 	return t
+
+
+## Fumetto dei suggerimenti al passaggio del mouse: scuro con il testo bianco. Senza questo
+## il testo prendeva il colore delle Label del tema (scuro su scuro: non si vedeva).
+static func _tooltip_style(t: Theme) -> void:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color("1f2d3d")
+	sb.set_corner_radius_all(8)
+	sb.set_border_width_all(2)
+	sb.border_color = Color("ff8a1f")
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.content_margin_top = 5
+	sb.content_margin_bottom = 5
+	t.set_stylebox("panel", "TooltipPanel", sb)
+	t.set_color("font_color", "TooltipLabel", Color.WHITE)
+	t.set_color("font_outline_color", "TooltipLabel", Color(0, 0, 0, 0))
+	t.set_font_size("font_size", "TooltipLabel", 16)
 
 
 ## Numeri all'italiana: "7.4 V" diventa "7,4 V" (solo tra due cifre).

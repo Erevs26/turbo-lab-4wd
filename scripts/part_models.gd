@@ -491,8 +491,9 @@ static func part_model(n: Node3D, p: Dictionary, side: float, body_col: Color) -
 		"batteria":
 			if p.get("cells", "") == "aa":
 				for x in [-0.075, 0.075]:
-					MK.cyl(n, 0.072, 0.5, Vector3(x, 0.072, 0), col, Vector3(90, 0, 0), 0.2)
-					MK.cyl(n, 0.073, 0.06, Vector3(x, 0.072, -0.22), Color("222222"), Vector3(90, 0, 0), 0.1)
+					# corpo e tappo nero uno dopo l'altro: se si sovrappongono le facce coincidono e "sfarfallano"
+					MK.cyl(n, 0.072, 0.44, Vector3(x, 0.072, 0.03), col, Vector3(90, 0, 0), 0.2)
+					MK.cyl(n, 0.072, 0.06, Vector3(x, 0.072, -0.22), Color("222222"), Vector3(90, 0, 0), 0.1)
 					MK.cyl(n, 0.02, 0.52, Vector3(x, 0.072, 0), SILVER, Vector3(90, 0, 0), 0.9, 10)
 				MK.box(n, Vector3(0.32, 0.02, 0.52), Vector3(0, 0.0, 0), Color("1f1f1f"))
 			else:
@@ -501,8 +502,9 @@ static func part_model(n: Node3D, p: Dictionary, side: float, body_col: Color) -
 				var st := [[-1.0, 0.13, 0.08 if big else 0.06, 0.0, 6.0], [1.0, 0.13, 0.08 if big else 0.06, 0.0, 6.0]]
 				MK.mesh(n, MK.loft(st, L * 0.5, 24, 2), Vector3(0, 0.0, 0), MK.mat(col, 0.3, 0.4))
 				MK.box(n, Vector3(0.18, 0.002, L * 0.6), Vector3(0, 0.081 if big else 0.061, 0), Color("ffd23f"))
-				MK.cyl(n, 0.012, 0.12, Vector3(-0.04, 0.03, -L * 0.5 - 0.05), Color("d32f2f"), Vector3(90, 0, 0), 0.0, 8)
-				MK.cyl(n, 0.012, 0.12, Vector3(0.04, 0.03, -L * 0.5 - 0.05), BLACK, Vector3(90, 0, 0), 0.0, 8)
+				# fili rosso e nero che escono di lato (davanti toccherebbero ingranaggi e motore)
+				MK.cyl(n, 0.012, 0.1, Vector3(0.17, 0.03, -L * 0.5 + 0.05), Color("d32f2f"), Vector3(0, 0, 90), 0.0, 8)
+				MK.cyl(n, 0.012, 0.1, Vector3(0.17, 0.03, -L * 0.5 + 0.09), BLACK, Vector3(0, 0, 90), 0.0, 8)
 		"interruttore":
 			MK.box(n, Vector3(0.12, 0.06, 0.08), Vector3(0, 0.03, 0), col)
 			MK.box(n, Vector3(0.03, 0.05, 0.03), Vector3(0.02, 0.08, 0), Color("eeeeee"))

@@ -5,6 +5,7 @@ extends RefCounted
 const MK = preload("res://scripts/mesh_kit.gd")
 
 const GP = preload("res://scripts/garage_props.gd")
+const EnvLook = preload("res://scripts/env_look.gd")
 
 const NOISE := """
 float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -35,29 +36,50 @@ void fragment() {
 }
 """
 
-## Piano in multistrato oliato: doghe, venature, bruciature di saldatore e segni d'uso.
+## Piano in listellare di faggio oliato (listelli da 4,5 cm incollati, teste sfalsate): venature,
+## tinta diversa da listello a listello, graffi, aloni scuri d'olio, bruciature di saldatore.
+## La lucidità cambia con l'usura (dove si lavora è più opaco).
 const WOOD_SHADER := "shader_type spatial;
 varying vec3 wp;
 void vertex() { wp = VERTEX; }
 " + NOISE + """
 void fragment() {
 	vec2 p = wp.xz;
-	float row = floor(p.y / 0.62);
-	float off = h(vec2(row, 3.0)) * 5.0;
-	float plank = floor((p.x + off) / 3.4);
+	float W = 0.45;
+	float row = floor(p.y / W);
+	float off = h(vec2(row, 3.0)) * 9.0;
+	float plank = floor((p.x + off) / 4.2);
 	float id = h(vec2(row, plank));
-	vec2 q = vec2(p.x * 0.55 + id * 40.0, p.y * 5.0 + id * 17.0);
-	float g = fbm(q + fbm(q * 0.7) * 1.6);
-	float fine = fbm(vec2(p.x * 3.0, p.y * 75.0));
-	vec3 c = mix(vec3(0.13, 0.062, 0.027), vec3(0.3, 0.165, 0.078), g);
-	c *= (0.72 + 0.4 * id) * (0.8 + 0.35 * fine);
-	float seam = smoothstep(0.0, 0.012, fract(p.y / 0.62) * 0.62) * smoothstep(0.0, 0.012, fract((p.x + off) / 3.4) * 3.4);
-	c *= mix(0.3, 1.0, seam);
-	float burn = smoothstep(0.7, 0.8, fbm(p * 1.4 + 11.0));
-	c *= 1.0 - burn * 0.45;
+	// venature lunghe e ondulate lungo il listello, con qualche nodo
+	vec2 q = vec2((p.x + off) * 0.9 + id * 50.0, (p.y - row * W) * 14.0 + id * 9.0);
+	float warp = fbm(q * vec2(0.12, 0.25)) * 3.0;
+	float rings = sin((q.y + warp) * 3.2) * 0.5 + 0.5;
+	rings = pow(rings, 3.0);
+	float pores = vn(vec2(q.x * 9.0, q.y * 2.5));
+	vec3 light = vec3(0.46, 0.29, 0.16);
+	vec3 dark = vec3(0.3, 0.17, 0.085);
+	vec3 c = mix(light, dark, rings * 0.55 + pores * 0.15);
+	c *= 0.8 + 0.35 * id;
+	c = mix(c, c * vec3(1.08, 0.95, 0.85), h(vec2(row, plank + 7.0)) * 0.5);
+	// fughe tra i listelli e teste
+	float sy = min(fract(p.y / W), 1.0 - fract(p.y / W)) * W;
+	float sx = min(fract((p.x + off) / 4.2), 1.0 - fract((p.x + off) / 4.2)) * 4.2;
+	float seam = smoothstep(0.0, 0.01, sy) * smoothstep(0.0, 0.015, sx);
+	c *= mix(0.55, 1.0, seam);
+	// usura: graffi sottili, aloni d'olio, bruciature
+	float scratch = smoothstep(0.97, 1.0, vn(vec2(p.x * 2.0 + p.y * 0.7, p.y * 120.0 - p.x * 40.0)));
+	c = mix(c, c * 1.25 + 0.03, scratch * 0.35);
+	float stain = smoothstep(0.62, 0.85, fbm(p * 0.35 + 4.0));
+	c *= 1.0 - stain * 0.3;
+	float burn = smoothstep(0.82, 0.9, fbm(p * 1.4 + 11.0));
+	c = mix(c, vec3(0.05, 0.03, 0.02), burn * 0.6);
+	float use = 1.0 - smoothstep(1.5, 4.0, length(p));
 	ALBEDO = c;
-	ROUGHNESS = 0.36 + 0.3 * fine + burn * 0.15;
-	SPECULAR = 0.4;
+	ROUGHNESS = clamp(0.42 + 0.18 * pores + use * 0.18 + scratch * 0.2 - stain * 0.15 + burn * 0.3, 0.2, 0.95);
+	SPECULAR = 0.45;
+	vec2 e = vec2(0.004, 0.0);
+	float hy = vn(vec2(q.x * 9.0, (q.y + e.x * 14.0) * 2.5)) - pores;
+	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4(0.0, 0.0, hy, 0.0)).xyz * 0.25 * seam);
 }
 """
 
@@ -71,6 +93,10 @@ static func _shader_mat(code: String) -> ShaderMaterial:
 
 
 static func build(root: Node3D) -> void:
+	# luce e ambiente più naturali (vedi env_look.gd)
+	var env := EnvLook.find_env(root)
+	if env:
+		EnvLook.apply_workshop(env)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 4242
 	# tavolo
@@ -91,9 +117,10 @@ static func build(root: Node3D) -> void:
 	root.add_child(mat)
 
 	# bordo del tavolo e pavimento scuro sotto
-	MK.box(root, Vector3(13.0, 0.4, 0.12), Vector3(0, -0.215, 4.3), Color("3a2415"))
+	var edge := MK.box(root, Vector3(13.0, 0.4, 0.12), Vector3(0, -0.215, 4.3), Color("5c3a22"))
+	(edge.material_override as StandardMaterial3D).roughness = 0.6
 	for x in [-6.5, 6.5]:
-		MK.box(root, Vector3(0.12, 0.4, 8.6), Vector3(x, -0.215, 0), Color("3a2415"))
+		MK.box(root, Vector3(0.12, 0.4, 8.6), Vector3(x, -0.215, 0), Color("5c3a22"))
 	MK.box(root, Vector3(60, 0.1, 60), Vector3(0, -9.0, 0), Color("3a3d43"))
 	# attrezzi modellati in Blender
 	GP._prop(root, "wall", Vector3(0, 0, -4.2), 0.0, "bench")

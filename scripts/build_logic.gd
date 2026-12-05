@@ -677,12 +677,22 @@ static func _style_of(s: Dictionary) -> String:
 	return best
 
 
+## Peso massimo della macchina: 200 g di regola, ma un evento può cambiarlo (es. SUPER PESO: 500 g).
+static func weight_limit() -> float:
+	var ml := Engine.get_main_loop()
+	if ml is SceneTree:
+		var g = (ml as SceneTree).root.get_node_or_null("Game")
+		if g != null and g.mode == "event":
+			return float(g.mode_data.get("weight_limit", Catalog.WEIGHT_LIMIT))
+	return Catalog.WEIGHT_LIMIT
+
+
 ## Pronta per la gara: tutto montato, circuito senza errori, peso nel limite.
 static func ready_info(build: Dictionary) -> Dictionary:
 	var miss := missing(build)
 	var circ := check_circuit(build) if miss.is_empty() else {"errors": [], "warnings": []}
 	var info := compute(build, circ) if not chassis(build).is_empty() and miss.is_empty() else {}
-	var over := not info.is_empty() and float(info["weight"]) > Catalog.WEIGHT_LIMIT
+	var over := not info.is_empty() and float(info["weight"]) > weight_limit()
 	return {"missing": miss, "circuit": circ, "info": info, "overweight": over,
 		"ready": miss.is_empty() and circ["errors"].is_empty() and not over}
 

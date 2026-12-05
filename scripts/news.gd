@@ -3,9 +3,19 @@ extends RefCounted
 ## Tipi: "nuovo" (aggiunto), "meglio" (migliorato), "fix" (corretto), "via" (tolto).
 ## A ogni aggiornamento: nuova voce in cima e stessa versione in export_presets.cfg.
 
-const VERSION := "0.14.0"
+const VERSION := "0.15.0"
 
 const NEWS := [
+	{"v": "0.15.0", "date": "5 dicembre 2026", "items": [
+		["nuovo", "EVENTI nel menu: gare con regole speciali. Il primo è SUPER PESO, con la macchina che può pesare fino a 500 grammi."],
+		["meglio", "Officina rifatta: categorie e pezzi con le icone, e la scheda della macchina con le barre di tutte le prestazioni. Scegliendo un pezzo vedi subito cosa guadagni (verde) e cosa perdi (rosso)."],
+		["meglio", "Officina: il passo del manuale sta in una riga sopra la macchina, i consigli di Mastro Volt in un pulsante; la carrozzeria trasparente, nascosta o piena si cambia con un'icona."],
+		["meglio", "Officina: avvicini e allontani la macchina con due dita."],
+		["meglio", "Il Negozio nel menu è grande come gli altri cubotti, con gli Eventi accanto."],
+		["meglio", "In gara la macchina sterza quando cambia corsia."],
+		["fix", "Al bivio (come quello che evita la sabbia nel Canyon del Deserto) la macchina segue la curva della corsia invece di andare di traverso e salire sul muro."],
+		["via", "Dall'officina tolti livello, pista e IN GARA: la gara si sceglie dal menu, gli aiuti di Mastro Volt nelle Impostazioni."],
+	]},
 	{"v": "0.14.0", "date": "4 dicembre 2026", "items": [
 		["nuovo", "Il megafono nel menu: qui trovi tutte le novità e le correzioni di ogni versione."],
 		["nuovo", "Nuovo titolo TURBO RIAL nel menu, con le fiamme che salgono dalle lettere."],

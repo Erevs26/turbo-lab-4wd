@@ -16,3 +16,8 @@ export_credentials.cfg
 # Sistema
 .DS_Store
 Thumbs.db
+
+# plugin notifiche: file di compilazione
+addons/turbo_notify/src/build/
+addons/turbo_notify/src/.gradle/
+addons/turbo_notify/src/local.properties

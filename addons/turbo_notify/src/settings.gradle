@@ -1,0 +1,17 @@
+// Plugin Android per le notifiche locali di TURBO RIAL (fine lavori in officina).
+// Si compila con: android/build/gradlew -p addons/turbo_notify/src copyAar
+// (mette l AAR in addons/turbo_notify/bin/, vedi README, "Notifiche").
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "turbo_notify"

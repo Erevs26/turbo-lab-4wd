@@ -10,6 +10,8 @@ const BL = preload("res://scripts/build_logic.gd")
 const Tracks = preload("res://scripts/tracks.gd")
 const Look = preload("res://scripts/look.gd")
 const CarFx = preload("res://scripts/car_fx.gd")
+const EnvLook = preload("res://scripts/env_look.gd")
+const SK = preload("res://scripts/scenery_kit.gd")
 
 const S := 0.03            # unità 3D per pixel della pista 2D (corsia 38 px = 114 mm)
 const WALL_H := 0.4
@@ -31,6 +33,7 @@ var th: Dictionary = {}
 var car_fx := {}
 var car_size := {}           # macchina -> Vector2(mezza larghezza, mezza lunghezza) in pixel della pista
 var aura := {}
+var steer := {}              # macchina -> [corsia della volta prima, sterzata disegnata]
 var _shake := 0.0
 var ext := Vector2(35, 30)   # mezza larghezza e mezza altezza della pista (unita 3D)
 
@@ -199,9 +202,9 @@ func _track_mesh() -> void:
 						# parete in comune con la corsia vicina: la disegna una sola delle due
 						if sd == 0 or zone == Track.Zone.CHANGER or zone == Track.Zone.SWITCH or track.gap_open(k, L):
 							continue
-					var wc := Color("f3f1ec")
+					var wc := Color("e8e6e0")
 					if (curve or zone == Track.Zone.LOOP) and outer and (k / 3) % 2 == 0:
-						wc = Color("d52b2b")
+						wc = Color("c23a2e")
 					_wall2(walls, k, oa, ob, wc)
 		if track.tunnel[k] == 1:
 			has_tunnel = true
@@ -213,9 +216,10 @@ func _track_mesh() -> void:
 	var wm := StandardMaterial3D.new()
 	wm.vertex_color_use_as_albedo = true
 	wm.vertex_color_is_srgb = true
-	wm.roughness = 0.38
+	wm.roughness = 0.42
 	wm.clearcoat_enabled = true
-	wm.clearcoat = 0.5
+	wm.clearcoat = 0.25
+	wm.clearcoat_roughness = 0.3
 	wm.cull_mode = BaseMaterial3D.CULL_DISABLED
 	walls.generate_normals()
 	MK.mesh(self, walls.commit(), Vector3.ZERO, wm)
@@ -262,7 +266,8 @@ func _track_mesh() -> void:
 						break
 			if blocked:
 				continue
-			MK.box(self, Vector3(0.14, maxf(top.y + 0.05, 0.05), 0.14), Vector3(top.x, (top.y - 0.05) * 0.5, top.z), Color("8a96a3"), 0.3)
+			var pil := MK.box(self, Vector3(0.14, maxf(top.y + 0.05, 0.05), 0.14), Vector3(top.x, (top.y - 0.05) * 0.5, top.z), Color("9b9a95"))
+			pil.material_override = _concrete_mat()
 	# sostegni del giro della morte: due torri ai lati della cima, unite da una trave.
 	# Il giro si sposta di lato mentre sale e scende: le torri vanno fuori da tutto il suo ingombro,
 	# non a distanza fissa dalla cima (finivano dentro le parti verticali).
@@ -290,11 +295,11 @@ func _track_mesh() -> void:
 		for side_d in [lo - 0.45, hi + 0.45]:
 			var p: Vector3 = c0 + lat * side_d
 			ends.append(p)
-			MK.box(self, Vector3(0.22, top_y, 0.22), Vector3(p.x, top_y * 0.5, p.z), Color("d8dde3"), 0.4)
+			MK.box(self, Vector3(0.22, top_y, 0.22), Vector3(p.x, top_y * 0.5, p.z), Color("b9bcbf"), 0.7)
 		var e0: Vector3 = ends[0]
 		var e1: Vector3 = ends[1]
 		var mid := (e0 + e1) * 0.5
-		var beam := MK.box(self, Vector3(0.18, 0.18, e0.distance_to(e1) + 0.22), Vector3(mid.x, top_y, mid.z), Color("ff8a1f"), 0.4)
+		var beam := MK.box(self, Vector3(0.18, 0.18, e0.distance_to(e1) + 0.22), Vector3(mid.x, top_y, mid.z), Color("d0782e"), 0.4)
 		beam.look_at(Vector3(e1.x, top_y, e1.z), Vector3.UP)
 	_switch_bridges()
 	# bordo della buca del salto
@@ -506,13 +511,15 @@ func _wall(st: SurfaceTool, k: int, o: float, col := Color("f4f1ea")) -> void:
 
 ## Bordi delle 3 corsie nel campione k: [sinistra, destra, sinistra senza margine, bordo esterno a sinistra?, a destra?].
 ## Le corsie attaccate condividono il bordo; nel bivio la corsia staccata ha due bordi esterni.
-func _lane_edges(k: int) -> Array:
+## Con at >= 0 i bordi sono quelli nel punto esatto (tra due campioni), come la macchina.
+func _lane_edges(k: int, at := -1.0) -> Array:
 	var kk := posmod(k, track.n)
 	var W: float = Track.LANE_W
 	var pad := Track.EDGE - W * 1.5
 	var offs: Array[float] = []
 	for L in 3:
-		offs.append(float(Track.LANE_OFFSETS[L]) + float(track.split_ex[L][kk]))
+		var ex: float = track._lerp_ex(L, at) if at >= 0.0 else float(track.split_ex[L][kk])
+		offs.append(float(Track.LANE_OFFSETS[L]) + ex)
 	var out: Array = []
 	for L in 3:
 		var lo: float = offs[L] - W * 0.5
@@ -686,41 +693,13 @@ func _quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, col:
 func _environment() -> void:
 	var env_node := WorldEnvironment.new()
 	var env := Environment.new()
-	var sky := Sky.new()
-	var sm := ProceduralSkyMaterial.new()
-	var ground: Array = th["ground"]
 	var night: bool = th.get("lamps", false)
-	sm.sky_top_color = th["sky_top"]
-	sm.sky_horizon_color = th["sky_hor"]
-	sm.sky_curve = 0.12
-	sm.ground_horizon_color = (ground[1] as Color).lerp(th["sky_hor"], 0.6).lerp(Color("808080"), 0.3)
-	sm.ground_bottom_color = (ground[0] as Color).lerp(Color("4a4a4a"), 0.6)
-	sm.sun_angle_max = 18.0
-	sm.sun_curve = 0.08
-	if night:
-		sm.sun_angle_max = 1.0
-		sm.sky_energy_multiplier = 0.8
-	sky.sky_material = sm
-	env.background_mode = Environment.BG_SKY
-	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = th["ambient"]
-	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	Look.polish_env(env, 0.5 if night else 0.12)
-	env.fog_enabled = true
-	env.fog_light_color = th["fog"]
-	env.fog_density = 0.0011 if not night else 0.004
-	env.fog_aerial_perspective = 0.15
-	env.fog_sky_affect = 0.2
-	if night:
-		env.glow_intensity = 0.9
-		env.glow_hdr_threshold = 0.9
-		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-		env.ambient_light_color = Color("4a5a8f")
-		env.ambient_light_energy = 0.9
+	# cielo con nuvole e foschia, nebbia di profondità, AgX morbido, sole con penombra
+	EnvLook.apply_race(env, th)
 	env_node.environment = env
 	add_child(env_node)
-	Look.sun(self, th["sun_rot"], float(th["sun_energy"]) * 1.15, th["sun"], 26.0)
+	EnvLook.race_sun(self, th)
 
 
 func _scenery() -> void:
@@ -732,53 +711,22 @@ func _scenery() -> void:
 	var c := (mn + mx) * 0.5 * S
 	var size := (mx - mn) * S + Vector2(60, 60)
 	ext = (mx - mn) * S * 0.5
-	# terreno a strisce con i colori dell'ambientazione
+	# terreno: erba (o sabbia, neve) con chiazze secche, terra battuta lungo la pista e
+	# l'erba consumata vicino ai bordi (maschera piccola calcolata una volta sola)
 	var grass := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(900, 900)
 	grass.mesh = pm
 	var sm := ShaderMaterial.new()
-	var sh := Shader.new()
-	sh.code = """
-shader_type spatial;
-uniform vec3 col_a;
-uniform vec3 col_b;
-varying vec3 wp;
-void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
-float h(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-float vn(vec2 p) {
-	vec2 i = floor(p); vec2 f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y);
-}
-float fbm(vec2 p) {
-	float a = 0.5; float r = 0.0;
-	for (int i = 0; i < 4; i++) { r += a * vn(p); p *= 2.1; a *= 0.5; }
-	return r;
-}
-void fragment() {
-	float patches = fbm(wp.xz * 0.08);
-	float mow = smoothstep(0.35, 0.65, abs(fract(wp.x / 6.0) - 0.5) * 2.0) * 0.06;
-	vec3 c = mix(col_a, col_b, smoothstep(0.3, 0.7, patches));
-	c *= 0.86 + 0.2 * fbm(wp.xz * 0.9) + mow;
-	// fili d'erba / granelli
-	float blades = h(floor(wp.xz * 70.0));
-	c *= 0.92 + 0.14 * blades;
-	ALBEDO = c;
-	ROUGHNESS = 0.92;
-	SPECULAR = 0.2;
-	vec2 e = vec2(0.03, 0.0);
-	float hx = fbm((wp.xz + e.xy) * 3.0) - fbm((wp.xz - e.xy) * 3.0);
-	float hz = fbm((wp.xz + e.yx) * 3.0) - fbm((wp.xz - e.yx) * 3.0);
-	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4(hx, 0.0, hz, 0.0)).xyz * 0.6);
-}
-"""
-	sm.shader = sh
-	var gcols: Array = th["ground"]
-	sm.set_shader_parameter("col_a", _lin(gcols[0]))
-	sm.set_shader_parameter("col_b", _lin(gcols[1]))
+	sm.shader = _ground_shader()
+	_ground_params(sm, th.get("terrain", th["ground"]), th.get("verge", Color("6e604c")))
+	var mask := _track_mask(c, ext + Vector2(14, 14))
+	sm.set_shader_parameter("mask", mask[0])
+	sm.set_shader_parameter("mask_rect", mask[1])
+	sm.set_shader_parameter("mask2", mask[2])
 	grass.material_override = sm
 	grass.position = Vector3(c.x, -0.04, c.y)
+	grass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(grass)
 	if th.get("sea", false):
 		_sea(c, size)
@@ -810,13 +758,168 @@ void fragment() {
 	var start := _pt(0, 0.0)
 	var side := Vector3(track.normals[0].x, 0, track.normals[0].y)
 	var fwd := Vector3(-side.z, 0, side.x)
-	var cols := [Color("e53935"), Color("1e88e5"), Color("fdd835")]
+	var cols := [Color("b23a32"), Color("2f5d8c"), Color("e7e4dc")]
 	for i in 3:
 		var pos := start + side * -6.0 + fwd * (i * 4.0 - 4.0)
 		pos.y = 0
 		if _free(Vector2(pos.x, pos.z), 4.6):
 			_tent(pos, cols[i])
 	_venue(c)
+
+
+
+## Terreno realistico: colori del vero, chiazze a più scale, terra battuta lungo la pista,
+## sfumato con la distanza (niente sfarfallio dei dettagli fini sul telefono).
+func _ground_shader() -> Shader:
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+uniform vec3 col_a;
+uniform vec3 col_b;
+uniform vec3 col_dry;
+uniform vec3 col_verge;
+uniform float rough = 0.95;
+uniform float spec = 0.25;
+uniform float steep = 0.0;
+uniform vec3 col_rock = vec3(0.3, 0.28, 0.25);
+uniform sampler2D mask : filter_linear, repeat_disable, hint_default_black;
+uniform sampler2D mask2 : filter_linear, repeat_disable, hint_default_black;
+uniform vec4 mask_rect = vec4(0.0, 0.0, 0.0, 0.0);
+varying vec3 wp;
+varying vec3 wn;
+void vertex() {
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+float h(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float vn(vec2 p) {
+	vec2 i = floor(p); vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y);
+}
+float fbm(vec2 p) {
+	float a = 0.5; float r = 0.0;
+	for (int i = 0; i < 4; i++) { r += a * vn(p); p = p * 2.07 + 3.1; a *= 0.5; }
+	return r;
+}
+void fragment() {
+	vec2 p = wp.xz;
+	float dist = length(VERTEX);
+	float near = 1.0 - smoothstep(12.0, 45.0, dist);
+	float big = fbm(p * 0.035);
+	float mid = fbm(p * 0.21 + 5.0);
+	vec3 c = mix(col_a, col_b, smoothstep(0.3, 0.72, big));
+	// chiazze secche o più chiare, a macchie irregolari
+	c = mix(c, col_dry, smoothstep(0.55, 0.8, mid) * 0.55);
+	// dettaglio fine (ciuffi, granelli), che si spegne in lontananza
+	float fine = vn(p * 7.0) * 0.6 + h(floor(p * 40.0)) * 0.4;
+	c *= mix(1.0, 0.86 + 0.24 * fine, near);
+	c *= 0.92 + 0.12 * vn(p * 1.3);
+	// pista: terra battuta / ghiaino a ridosso dei bordi, erba consumata un po' più in là
+	vec2 mu = (p - mask_rect.xy) / max(mask_rect.zw, vec2(0.001));
+	vec2 m = vec2(0.0);
+	if (mask_rect.z > 0.0 && mu.x > 0.0 && mu.x < 1.0 && mu.y > 0.0 && mu.y < 1.0) { m = vec2(texture(mask, mu).r, texture(mask2, mu).r); }
+	float verge = smoothstep(0.45, 0.8, m.r + (vn(p * 2.3) - 0.5) * 0.3) * 0.9;
+	vec3 vc = col_verge * (0.85 + 0.3 * vn(p * 9.0)) * mix(1.0, 0.85 + 0.3 * h(floor(p * 60.0)), near);
+	c = mix(c, mix(c, col_dry, 0.4) * 0.95, smoothstep(0.2, 0.9, m.g) * 0.5);
+	c = mix(c, vc, verge);
+	// pendii ripidi (colline): roccia
+	float slope = smoothstep(0.62, 0.32, wn.y + (mid - 0.5) * 0.3) * steep;
+	c = mix(c, col_rock * (0.8 + 0.4 * fbm(p * 0.6 + wp.y)), slope);
+	ALBEDO = c;
+	ROUGHNESS = mix(rough, 0.9, verge);
+	SPECULAR = spec;
+	vec2 e = vec2(0.05, 0.0);
+	float hx = vn((p + e.xy) * 4.0) - vn((p - e.xy) * 4.0);
+	float hz = vn((p + e.yx) * 4.0) - vn((p - e.yx) * 4.0);
+	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4(hx, 0.0, hz, 0.0)).xyz * (0.35 + verge * 0.4) * near);
+}
+"""
+	return sh
+
+
+func _ground_params(sm: ShaderMaterial, cols: Array, verge: Color) -> void:
+	sm.set_shader_parameter("col_a", _lin(cols[0]))
+	sm.set_shader_parameter("col_b", _lin(cols[1]))
+	sm.set_shader_parameter("col_dry", _lin(cols[2] if cols.size() > 2 else (cols[1] as Color).lightened(0.15)))
+	sm.set_shader_parameter("col_verge", _lin(verge))
+	var snowy: bool = th.get("tree", "") == "pine"
+	sm.set_shader_parameter("rough", 0.62 if snowy else 0.95)
+	sm.set_shader_parameter("spec", 0.45 if snowy else 0.25)
+
+
+## Maschere del terreno intorno alla pista (terra battuta sotto e accanto, erba consumata più in là).
+## Piccola (256 px) e fatta di rettangoli pieni sfumati: si calcola in pochi millisecondi.
+func _track_mask(center: Vector2, half: Vector2) -> Array:
+	# terra battuta: maschera fine (512) e striscia stretta, così tra due tratti vicini resta l'erba
+	var res := 512
+	var res2 := 256
+	var rect := Rect2(center - half, half * 2.0)
+	var img := Image.create(res, res, false, Image.FORMAT_L8)
+	img.fill(Color.BLACK)
+	var px := rect.size / float(res)
+	var px2 := rect.size / float(res2)
+	var edge := _edge_px() * S
+	var r1 := Vector2i(ceili((edge + 0.28) / px.x), ceili((edge + 0.28) / px.y))
+	var img2 := Image.create(res2, res2, false, Image.FORMAT_L8)
+	img2.fill(Color.BLACK)
+	var r2 := Vector2i(ceili((edge + 2.0) / px2.x), ceili((edge + 2.0) / px2.y))
+	for k in range(0, track.n, 2):
+		if _hy(k) > 1.2:
+			continue
+		var w := Vector2(track.p3[k].x, track.p3[k].z) * S - rect.position
+		var qi := Vector2i(roundi(w.x / px.x), roundi(w.y / px.y))
+		var qi2 := Vector2i(roundi(w.x / px2.x), roundi(w.y / px2.y))
+		img.fill_rect(Rect2i(qi - r1, r1 * 2), Color.WHITE)
+		img2.fill_rect(Rect2i(qi2 - r2, r2 * 2), Color.WHITE)
+	# sfumatura: giù e su di risoluzione (poca sulla terra, tanta sull'erba consumata)
+	img.resize(res / 4, res / 4, Image.INTERPOLATE_BILINEAR)
+	img.resize(res, res, Image.INTERPOLATE_BILINEAR)
+	img2.resize(res2 / 8, res2 / 8, Image.INTERPOLATE_BILINEAR)
+	img2.resize(res2, res2, Image.INTERPOLATE_BILINEAR)
+	return [ImageTexture.create_from_image(img), Vector4(rect.position.x, rect.position.y, rect.size.x, rect.size.y),
+		ImageTexture.create_from_image(img2)]
+
+
+var _concrete: ShaderMaterial = null
+
+
+## Cemento a vista per piloni e sostegni: macchie, colature e base sporca di terra.
+func _concrete_mat() -> ShaderMaterial:
+	if _concrete:
+		return _concrete
+	_concrete = ShaderMaterial.new()
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+varying vec3 wp;
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+float h(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float vn(vec2 p) {
+	vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y);
+}
+void fragment() {
+	vec2 p = vec2(wp.x + wp.z, wp.y);
+	float n = vn(p * 3.0) * 0.6 + vn(p * 17.0) * 0.4;
+	vec3 c = vec3(0.56, 0.55, 0.52) * (0.85 + 0.25 * n);
+	c *= 1.0 - smoothstep(0.7, 1.0, vn(vec2(p.x * 9.0, p.y * 0.8))) * 0.15;
+	c = mix(c * vec3(0.8, 0.72, 0.6), c, smoothstep(0.0, 0.35, wp.y));
+	ALBEDO = c;
+	ROUGHNESS = 0.9;
+	SPECULAR = 0.3;
+}
+"""
+	_concrete.shader = sh
+	return _concrete
+
+
+## Riempie una MultiMesh con coppie [trasformazione, colore].
+func _fill(mi: MultiMeshInstance3D, items: Array) -> void:
+	mi.multimesh.instance_count = items.size()
+	for j in items.size():
+		mi.multimesh.set_instance_transform(j, items[j][0])
+		mi.multimesh.set_instance_color(j, items[j][1])
 
 
 func _multi(mesh: Mesh, col: Color, count: int) -> MultiMeshInstance3D:
@@ -830,6 +933,7 @@ func _multi(mesh: Mesh, col: Color, count: int) -> MultiMeshInstance3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = col
 	m.vertex_color_use_as_albedo = true
+	m.vertex_color_is_srgb = true
 	m.roughness = 0.9
 	mi.material_override = m
 	for i in count:
@@ -841,7 +945,7 @@ func _multi(mesh: Mesh, col: Color, count: int) -> MultiMeshInstance3D:
 func _tent(pos: Vector3, col: Color) -> void:
 	for x in [-1.2, 1.2]:
 		for z in [-1.2, 1.2]:
-			MK.cyl(self, 0.05, 2.0, pos + Vector3(x, 1.0, z), Color("dddddd"), Vector3.ZERO, 0.5, 8)
+			MK.cyl(self, 0.03, 2.0, pos + Vector3(x, 1.0, z), Color("a9adb1"), Vector3.ZERO, 0.75, 8)
 	var roof := MeshInstance3D.new()
 	var cm := CylinderMesh.new()
 	cm.top_radius = 0.0
@@ -849,11 +953,13 @@ func _tent(pos: Vector3, col: Color) -> void:
 	cm.height = 0.8
 	cm.radial_segments = 4
 	roof.mesh = cm
-	roof.material_override = MK.mat(col, 0.0, 0.7)
+	roof.material_override = MK.mat(col, 0.0, 0.85)
 	roof.position = pos + Vector3(0, 2.4, 0)
 	roof.rotation_degrees.y = 45
 	add_child(roof)
-	MK.box(self, Vector3(2.0, 0.6, 0.6), pos + Vector3(0, 0.3, 0.6), Color("eeeeee"))
+	MK.box(self, Vector3(2.0, 0.05, 0.6), pos + Vector3(0, 0.72, 0.6), Color("d9d6cf"))
+	for x in [-0.9, 0.9]:
+		MK.box(self, Vector3(0.04, 0.72, 0.5), pos + Vector3(x, 0.36, 0.6), Color("5d6166"), 0.6)
 
 
 # ---------------------------------------------------------------- macchine e telecamera
@@ -901,7 +1007,7 @@ func _wall_clamp(c, o: float) -> float:
 	var k := posmod(floori(c.idx), track.n)
 	if track.cross[k] == 1:
 		return o
-	var e := _lane_edges(k)
+	var e := _lane_edges(k, c.idx)
 	var hw: float = (car_size.get(c, Vector2(17, 26)) as Vector2).x
 	var t := WALL_T / S * 0.5
 	var zone := track.zones[k]
@@ -951,13 +1057,24 @@ func update_view(cars: Array, player, delta: float) -> void:
 			var kk := posmod(floori(c.idx), track.n)
 			var hl: float = (car_size.get(c, Vector2(17, 26)) as Vector2).y * 0.8
 			var dh := hl / (Track.STEP * maxf(float(track.stretch[kk]), 0.2))
-			var pf := surface(c.idx + dh, o)
-			var pr := surface(c.idx - dh, o)
+			# nel bivio la corsia si sposta di lato: la corda segue la corsia, così la macchina sterza
+			var base_off: float = track.lane_offset(c.lane, c.idx)
+			var pf := surface(c.idx + dh, o + track.lane_offset(c.lane, c.idx + dh) - base_off)
+			var pr := surface(c.idx - dh, o + track.lane_offset(c.lane, c.idx - dh) - base_off)
 			var ch := pf - pr
 			if ch.length() > 0.001:
 				fwd = ch.normalized()
 				# in curva il centro della corda sta un po' verso l'interno, come la macchina vera
 				p3 = (pf + pr) * 0.5 + (p3 - (pf + pr) * 0.5).project(up)
+			# cambiando corsia la macchina punta un po' verso dove va, invece di scivolare di lato
+			var sw: Array = steer.get(c, [float(c.lane), 0.0])
+			var lat_v: float = (track.lane_offset(c.lane) - track.lane_offset(sw[0])) / maxf(delta, 0.001)
+			var want := clampf(atan2(lat_v, maxf(float(c.v), 60.0)), -0.4, 0.4)
+			sw[1] = lerpf(sw[1], want, 1.0 - exp(-14.0 * delta))
+			sw[0] = float(c.lane)
+			steer[c] = sw
+			if absf(sw[1]) > 0.002:
+				fwd = fwd.rotated(up, -sw[1]).normalized()
 			# contro il muro la macchina traballa invece di bucarlo
 			var squeeze := clampf((raw_o - o) / 16.0, -1.0, 1.0)
 			if absf(squeeze) > 0.01:
@@ -1062,6 +1179,7 @@ func _update_aura(c, holder: Node3D, _delta: float) -> void:
 		var m := StandardMaterial3D.new()
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.disable_fog = true
 		m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 		m.cull_mode = BaseMaterial3D.CULL_DISABLED
 		mi.material_override = m
@@ -1123,6 +1241,11 @@ func _venue(center: Vector2) -> void:
 		_lamps(edge_u)
 
 
+## Portale di partenza come in Formula 1: traliccio d'acciaio, fascia a scacchi e 5 semafori
+## (2 luci per colonna) rivolti verso la griglia. Le luci le accende race.gd con set_start_lights().
+var _start_mats: Array = []   # un materiale per colonna
+
+
 func _start_gantry(edge_u: float) -> void:
 	var fr := _frame(2)
 	var base := _pt(2, 0.0)
@@ -1130,22 +1253,80 @@ func _start_gantry(edge_u: float) -> void:
 	g.position = Vector3(base.x, 0, base.z)
 	g.basis = Basis.looking_at(fr["f"], Vector3.UP)
 	add_child(g)
+	var steel := Color("3a3f45")
 	var w := edge_u + 0.5
+	var top := 3.05   # alto abbastanza perché la telecamera ci passi sotto
+	# gambe a traliccio: due montanti con le traverse
 	for x in [-w, w]:
-		MK.box(g, Vector3(0.22, 2.6, 0.22), Vector3(x, 1.3, 0), Color("2b2b2b"), 0.4)
-	var bw := w * 2.0 + 0.4
-	MK.box(g, Vector3(bw, 0.55, 0.18), Vector3(0, 2.45, 0), Color("ff8a1f"))
-	for i in 12:
-		MK.box(g, Vector3(bw / 12.0, 0.12, 0.2), Vector3(-bw * 0.5 + (i + 0.5) * bw / 12.0, 2.12, 0), Color.WHITE if i % 2 == 0 else Color("111111"))
-	for sd in [1.0, -1.0]:
+		for dz in [-0.14, 0.14]:
+			MK.box(g, Vector3(0.09, top, 0.09), Vector3(x, top * 0.5, dz), steel, 0.6)
+		for i in 7:
+			var y := 0.25 + i * (top - 0.4) / 6.0
+			MK.box(g, Vector3(0.05, 0.05, 0.3), Vector3(x, y, 0), steel, 0.6)
+			MK.box(g, Vector3(0.04, 0.33, 0.04), Vector3(x, y + 0.17, 0), steel, 0.6, Vector3(52 if i % 2 == 0 else -52, 0, 0))
+		MK.box(g, Vector3(0.36, 0.08, 0.46), Vector3(x, 0.04, 0), Color("6b6f73"), 0.2)
+	# trave in alto a traliccio
+	var bw := w * 2.0 + 0.3
+	for dy in [-0.16, 0.16]:
+		for dz in [-0.14, 0.14]:
+			MK.box(g, Vector3(bw, 0.07, 0.07), Vector3(0, top + dy, dz), steel, 0.6)
+	var nseg := int(bw / 0.32)
+	for i in nseg + 1:
+		var x := -bw * 0.5 + i * bw / nseg
+		MK.box(g, Vector3(0.04, 0.32, 0.04), Vector3(x, top, 0.14), steel, 0.6)
+		MK.box(g, Vector3(0.04, 0.32, 0.04), Vector3(x, top, -0.14), steel, 0.6)
+	# fascia a scacchi sotto la trave, su entrambe le facce
+	var nck := 24
+	for i in nck:
+		for row in 2:
+			var col := Color.WHITE if (i + row) % 2 == 0 else Color("111111")
+			MK.box(g, Vector3(bw / nck, 0.09, 0.32), Vector3(-bw * 0.5 + (i + 0.5) * bw / nck, top - 0.26 - row * 0.09, 0), col)
+	# pannello dei semafori appeso al centro
+	var pw := minf(bw * 0.62, 2.3)
+	var py := top - 0.82
+	MK.box(g, Vector3(pw + 0.16, 0.86, 0.12), Vector3(0, py, 0.04), Color("111214"), 0.3)
+	MK.box(g, Vector3(0.06, 0.3, 0.06), Vector3(-pw * 0.3, py + 0.55, 0.04), steel, 0.6)
+	MK.box(g, Vector3(0.06, 0.3, 0.06), Vector3(pw * 0.3, py + 0.55, 0.04), steel, 0.6)
+	_start_mats.clear()
+	for c in 5:
+		var x := -pw * 0.5 + (c + 0.5) * pw / 5.0
+		MK.box(g, Vector3(pw / 5.0 - 0.06, 0.76, 0.1), Vector3(x, py, 0.11), Color("1b1c1f"), 0.3)
+		# luce "piatta" (non illuminata dalla scena): rosso e verde restano pieni anche con la tonemap
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.disable_fog = true
+		m.albedo_color = Color("2a0a0a")
+		_start_mats.append(m)
+		for row in 2:
+			var ly := py + 0.17 - row * 0.34
+			# visiera sopra la luce e la luce rivolta verso le macchine
+			MK.box(g, Vector3(0.26, 0.03, 0.12), Vector3(x, ly + 0.15, 0.22), Color("0c0c0d"), 0.3)
+			var lamp := MK.cyl(g, 0.12, 0.05, Vector3(x, ly, 0.17), Color.WHITE, Vector3(90, 0, 0), 0.0, 20)
+			lamp.material_override = m
+			lamp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# scritte START ai lati del pannello
+	for sx in [-1.0, 1.0]:
 		var lab := Label3D.new()
-		lab.text = "TURBO RIAL"
-		lab.font_size = 96
-		lab.pixel_size = 0.004
-		lab.outline_size = 12
-		lab.position = Vector3(0, 2.47, sd * 0.1)
-		lab.rotation_degrees.y = 0.0 if sd > 0 else 180.0
+		lab.text = "START"
+		lab.font_size = 80
+		lab.pixel_size = 0.0035
+		lab.outline_size = 10
+		lab.modulate = Color("f2f2f2")
+		lab.position = Vector3(sx * (pw * 0.5 + (bw * 0.5 - pw * 0.5) * 0.5), top, 0.2)
 		g.add_child(lab)
+	set_start_lights(0, false)
+
+
+## Semafori di partenza: n colonne rosse accese (0..5); green = tutte verdi (VIA!).
+func set_start_lights(n: int, green: bool) -> void:
+	for c in _start_mats.size():
+		var m: StandardMaterial3D = _start_mats[c]
+		if green:
+			m.albedo_color = Color(0.05, 0.78, 0.12)
+		elif c < n:
+			m.albedo_color = Color(0.95, 0.02, 0.0)
+		else:
+			m.albedo_color = Color("2a0a0a")
 
 
 func _grandstand(edge_u: float, rng: RandomNumberGenerator) -> void:
@@ -1168,27 +1349,48 @@ func _grandstand(edge_u: float, rng: RandomNumberGenerator) -> void:
 	var rows := 6
 	for r in rows:
 		var h := 0.35 + r * 0.35
-		MK.box(g, Vector3(length, h, 0.55), Vector3(0, h * 0.5, r * 0.55), Color("9aa5b1") if r % 2 == 0 else Color("8b96a2"))
+		var step := MK.box(g, Vector3(length, h, 0.55), Vector3(0, h * 0.5, r * 0.55), Color("a19f99") if r % 2 == 0 else Color("989690"))
+		(step.material_override as StandardMaterial3D).roughness = 0.9
+		# fila di seggiolini in plastica
+		MK.box(g, Vector3(length - 0.1, 0.06, 0.2), Vector3(0, h + 0.03, r * 0.55 - 0.08), Color("3e5a7a"))
 	for x in [-length * 0.5 + 0.2, 0.0, length * 0.5 - 0.2]:
-		MK.box(g, Vector3(0.12, 3.6, 0.12), Vector3(x, 1.8, rows * 0.55), Color("5f6b77"), 0.4)
-	MK.box(g, Vector3(length + 0.6, 0.1, rows * 0.55 + 0.8), Vector3(0, 3.6, rows * 0.55 * 0.5), Color("e53935"), 0.0, Vector3(-6, 0, 0))
-	# pubblico
-	var body := CapsuleMesh.new()
-	body.radius = 0.11
-	body.height = 0.5
+		MK.box(g, Vector3(0.12, 3.6, 0.12), Vector3(x, 1.8, rows * 0.55), Color("6c7176"), 0.7)
+	var roof := MK.box(g, Vector3(length + 0.6, 0.06, rows * 0.55 + 0.8), Vector3(0, 3.6, rows * 0.55 * 0.5), Color("c3c6c9"), 0.6, Vector3(-6, 0, 0))
+	(roof.material_override as StandardMaterial3D).roughness = 0.45
+	# pubblico: sagome intere in tre pose (braccia giù, su, una su), colori dal dato d'istanza
 	var per_row := int((length - 0.4) / 0.32)
-	var mm := _multi(body, Color.WHITE, per_row * rows)
-	var palette := [Color("e53935"), Color("1e88e5"), Color("fdd835"), Color("43a047"), Color("ffffff"), Color("8e24aa"), Color("ff8a1f"), Color("212121")]
-	var i := 0
+	var mat := SK.crowd_material()
+	var crowd := []
+	for pose in 3:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_custom_data = true
+		mm.mesh = SK.person(pose)
+		crowd.append([])
+		var mi := MultiMeshInstance3D.new()
+		mi.multimesh = mm
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+		crowd[pose] = mi
+	var spots := [[], [], []]
 	for r in rows:
 		for c in per_row:
-			var p := Vector3(-length * 0.5 + 0.2 + c * 0.32 + rng.randf_range(-0.05, 0.05), 0.35 + r * 0.35 + 0.25, r * 0.55)
-			var xf := g.transform * Transform3D(Basis(), p)
 			if rng.randf() > 0.85:
-				xf = Transform3D(Basis().scaled(Vector3.ONE * 0.001), xf.origin)
-			mm.multimesh.set_instance_transform(i, xf)
-			mm.multimesh.set_instance_color(i, palette[rng.randi() % palette.size()])
-			i += 1
+				continue
+			var p := Vector3(-length * 0.5 + 0.2 + c * 0.32 + rng.randf_range(-0.05, 0.05), 0.35 + r * 0.35, r * 0.55 - 0.02)
+			var hs := rng.randf_range(0.88, 1.08)
+			var b := Basis(Vector3.UP, PI + rng.randf_range(-0.35, 0.35)).scaled(Vector3(hs * rng.randf_range(0.92, 1.1), hs, hs))
+			var roll := rng.randf()
+			var pose := 0 if roll < 0.78 else (1 if roll < 0.9 else 2)
+			var pick := Color(rng.randf(), rng.randf(), rng.randf(), rng.randf())
+			spots[pose].append([g.transform * Transform3D(b, p), pick])
+	for pose in 3:
+		var mm: MultiMesh = crowd[pose].multimesh
+		mm.instance_count = spots[pose].size()
+		for j in spots[pose].size():
+			mm.set_instance_transform(j, spots[pose][j][0])
+			mm.set_instance_custom_data(j, spots[pose][j][1])
 
 
 ## Cerca un rettilineo piano lungo 90 campioni con un lato libero per la tribuna: [k0, k1, lato].
@@ -1232,10 +1434,9 @@ func _near_loop(k: int) -> bool:
 	return false
 
 
+## Guardrail in acciaio zincato (lama a doppia onda su paletti) al posto dei pannelli colorati.
 func _boards(edge_u: float) -> void:
 	var xfs: Array[Transform3D] = []
-	var cols: Array[Color] = []
-	var palette := [Color("e53935"), Color("ffffff"), Color("1e88e5"), Color("fdd835"), Color("ff8a1f")]
 	var step := 5
 	for k in range(0, track.n, step):
 		if track.zones[k] == Track.Zone.JUMP or _near_loop(k):
@@ -1246,21 +1447,54 @@ func _boards(edge_u: float) -> void:
 			var q: Vector3 = Vector3(p.x, 0, p.z) + fr["n"] * sd * 0.9
 			if not _free(Vector2(q.x, q.z), edge_u + 0.5):
 				continue
-			xfs.append(Transform3D(Basis.looking_at(fr["f"], Vector3.UP), q + Vector3(0, 0.2, 0)))
-			cols.append(palette[(k / step + (1 if sd > 0 else 0)) % palette.size()])
-	var bm := BoxMesh.new()
-	bm.size = Vector3(0.04, 0.4, float(step) * track.length / track.n * S * 0.96)
-	var mm := _multi(bm, Color.WHITE, xfs.size())
+			xfs.append(Transform3D(Basis.looking_at(fr["f"], Vector3.UP), q))
+	var mm := _multi(_armco_mesh(float(step) * track.length / track.n * S * 0.98), Color.WHITE, xfs.size())
+	var m := mm.material_override as StandardMaterial3D
+	m.metallic = 0.65
+	m.roughness = 0.42
+	m.vertex_color_is_srgb = true
 	for i in xfs.size():
 		mm.multimesh.set_instance_transform(i, xfs[i])
-		mm.multimesh.set_instance_color(i, cols[i])
+		mm.multimesh.set_instance_color(i, Color.WHITE)
+
+
+## Una campata di guardrail lunga L (asse z): lama ondulata sui due lati, paletto a metà.
+func _armco_mesh(L: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var prof := [Vector2(0.0, 0.0), Vector2(0.022, 0.03), Vector2(0.022, 0.07), Vector2(0.008, 0.1),
+		Vector2(0.022, 0.13), Vector2(0.022, 0.17), Vector2(0.0, 0.2)]
+	var y0 := 0.12
+	var steel := Color("b4b8bb")
+	for sd in [-1.0, 1.0]:
+		for i in prof.size() - 1:
+			var a: Vector2 = prof[i]
+			var b: Vector2 = prof[i + 1]
+			var pa := Vector3(sd * (a.x + 0.012), y0 + a.y, 0)
+			var pb := Vector3(sd * (b.x + 0.012), y0 + b.y, 0)
+			var dz := Vector3(0, 0, L * 0.5)
+			var col := steel.darkened(0.04 * i)
+			_quad(st, pa - dz, pb - dz, pb + dz, pa + dz, col)
+	# bordo superiore e inferiore
+	for yy in [y0, y0 + 0.2]:
+		_quad(st, Vector3(-0.012, yy, -L * 0.5), Vector3(0.012, yy, -L * 0.5), Vector3(0.012, yy, L * 0.5), Vector3(-0.012, yy, L * 0.5), steel.darkened(0.1))
+	# paletto
+	var w := 0.03
+	var post := Color("8a8f93")
+	var hgt := y0 + 0.2
+	for f in [[Vector3(-w, 0, -w), Vector3(w, 0, -w)], [Vector3(w, 0, -w), Vector3(w, 0, w)], [Vector3(w, 0, w), Vector3(-w, 0, w)], [Vector3(-w, 0, w), Vector3(-w, 0, -w)]]:
+		var p0: Vector3 = f[0]
+		var p1: Vector3 = f[1]
+		_quad(st, p0, p1, p1 + Vector3(0, hgt, 0), p0 + Vector3(0, hgt, 0), post)
+	st.generate_normals()
+	return st.commit()
 
 
 func _flags(edge_u: float) -> void:
 	var poles: Array[Transform3D] = []
 	var flags: Array[Transform3D] = []
 	var cols: Array[Color] = []
-	var palette := [Color("e53935"), Color("1e88e5"), Color("fdd835"), Color("43a047"), Color("ff8a1f")]
+	var palette := [Color("a8322d"), Color("2d5f9a"), Color("c9a53a"), Color("3f7044"), Color("d0d0cc")]
 	for k in range(10, track.n, 36):
 		if _near_loop(k):
 			continue
@@ -1278,10 +1512,15 @@ func _flags(edge_u: float) -> void:
 	pm.top_radius = 0.03
 	pm.bottom_radius = 0.04
 	pm.height = 2.8
-	var mp := _multi(pm, Color("dddddd"), poles.size())
+	var mp := _multi(pm, Color("9da2a6"), poles.size())
+	(mp.material_override as StandardMaterial3D).metallic = 0.7
+	(mp.material_override as StandardMaterial3D).roughness = 0.4
 	var fm := BoxMesh.new()
-	fm.size = Vector3(0.6, 0.38, 0.02)
+	fm.size = Vector3(0.6, 0.38, 0.006)
 	var mf := _multi(fm, Color.WHITE, flags.size())
+	(mf.material_override as StandardMaterial3D).cull_mode = BaseMaterial3D.CULL_DISABLED
+	(mf.material_override as StandardMaterial3D).backlight_enabled = true
+	(mf.material_override as StandardMaterial3D).backlight = Color(0.35, 0.35, 0.35)
 	for j in poles.size():
 		mp.multimesh.set_instance_transform(j, poles[j])
 		mf.multimesh.set_instance_transform(j, flags[j])
@@ -1302,11 +1541,14 @@ func _tire_stacks(edge_u: float) -> void:
 			continue
 		for h in 3:
 			xfs.append(Transform3D(Basis(), q + Vector3(0, 0.07 + h * 0.13, 0)))
-			cols.append(Color("1a1a1a") if (k / 4 + h) % 3 != 0 else Color("e53935"))
+			cols.append(Color("1c1c1c") if (k / 4 + h) % 3 != 0 else Color("d6d4cf"))
 	var tor := TorusMesh.new()
 	tor.inner_radius = 0.12
 	tor.outer_radius = 0.24
+	tor.rings = 20
+	tor.ring_segments = 8
 	var mm := _multi(tor, Color.WHITE, xfs.size())
+	(mm.material_override as StandardMaterial3D).roughness = 0.88
 	for i in xfs.size():
 		mm.multimesh.set_instance_transform(i, xfs[i])
 		mm.multimesh.set_instance_color(i, cols[i])
@@ -1329,16 +1571,27 @@ func _bushes(center: Vector2, rng: RandomNumberGenerator) -> void:
 	sph.radial_segments = 12
 	sph.rings = 6
 	var mm := _multi(sph, Color.WHITE, xfs.size())
+	_foliage(mm)
 	for i in xfs.size():
 		mm.multimesh.set_instance_transform(i, xfs[i])
-		mm.multimesh.set_instance_color(i, (th["bush"][0] as Color).lerp(th["bush"][1], rng.randf()))
+		mm.multimesh.set_instance_color(i, EnvLook.mute((th["bush"][0] as Color).lerp(th["bush"][1], rng.randf()), 0.72, 0.85))
 
 
 func _hills(center: Vector2, rng: RandomNumberGenerator) -> void:
 	var sph := SphereMesh.new()
 	sph.radius = 1.0
 	sph.height = 2.0
+	sph.radial_segments = 24
+	sph.rings = 10
 	var mm := _multi(sph, Color.WHITE, 26)
+	# colline col terreno vero (erba o sabbia), roccia sui fianchi ripidi
+	var hs := ShaderMaterial.new()
+	hs.shader = _ground_shader()
+	var hc: Array = th.get("terrain", th["ground"])
+	_ground_params(hs, [EnvLook.mute(th["hill"][0], 0.8, 0.95).lerp(hc[0], 0.65), EnvLook.mute(th["hill"][1], 0.8, 0.95).lerp(hc[1], 0.65), hc[2] if hc.size() > 2 else hc[1]], th.get("verge", Color("6e604c")))
+	hs.set_shader_parameter("steep", 0.45)
+	hs.set_shader_parameter("col_rock", _lin(EnvLook.mute(th["mount"][0], 0.6, 0.8)))
+	mm.material_override = hs
 	for i in 26:
 		var a := TAU * i / 26.0 + rng.randf_range(-0.1, 0.1)
 		var s := rng.randf_range(18, 34)
@@ -1356,48 +1609,61 @@ func _hills(center: Vector2, rng: RandomNumberGenerator) -> void:
 	cone.top_radius = 0.0
 	cone.bottom_radius = 1.0
 	cone.height = 1.0
-	cone.radial_segments = 7
+	cone.radial_segments = 9
+	cone.rings = 3
 	var mt := _multi(cone, Color.WHITE, 12)
+	mt.material_override = _mountain_mat()
+	mt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for i in 12:
 		var a := TAU * i / 12.0 + 0.2
 		var p := center + Vector2(cos(a), sin(a)) * (ext.length() + rng.randf_range(90.0, 130.0))
 		var s := rng.randf_range(40, 70)
 		mt.multimesh.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(s, s * 0.7, s)), Vector3(p.x, s * 0.3, p.y)))
-		mt.multimesh.set_instance_color(i, (th["mount"][0] as Color).lerp(th["mount"][1], rng.randf()))
+		mt.multimesh.set_instance_color(i, EnvLook.mute((th["mount"][0] as Color).lerp(th["mount"][1], rng.randf()), 0.7, 0.9))
 
 
-func _clouds(center: Vector2, rng: RandomNumberGenerator) -> void:
-	if float(th["clouds"]) <= 0.0:
-		_stars(center, rng)
-		return
-	var xfs: Array[Transform3D] = []
-	for i in 14:
-		var c := center + Vector2(rng.randf_range(-ext.x - 60.0, ext.x + 60.0), rng.randf_range(-ext.y - 60.0, ext.y + 60.0))
-		var y := rng.randf_range(28, 40)
-		for j in 4:
-			var s := rng.randf_range(4, 8)
-			var o := Vector3(rng.randf_range(-6, 6), rng.randf_range(-1, 1), rng.randf_range(-3, 3))
-			xfs.append(Transform3D(Basis().scaled(Vector3(s * 1.6, s * 0.6, s)), Vector3(c.x, y, c.y) + o))
-	var sph := SphereMesh.new()
-	sph.radius = 1.0
-	sph.height = 2.0
-	sph.radial_segments = 12
-	sph.rings = 6
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = sph
-	mm.instance_count = xfs.size()
-	for i in xfs.size():
-		mm.set_instance_transform(i, xfs[i])
-	var mi := MultiMeshInstance3D.new()
-	mi.multimesh = mm
-	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(1, 1, 1, th["clouds"])
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mi.material_override = m
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(mi)
+## Nuvole e stelle sono disegnate dal cielo (env_look.gd): niente sfere bianche appese.
+func _clouds(_center: Vector2, _rng: RandomNumberGenerator) -> void:
+	pass
+
+
+## Montagne lontane: roccia con canaloni, neve in cima, velate dalla foschia.
+func _mountain_mat() -> ShaderMaterial:
+	var sm := ShaderMaterial.new()
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+uniform float snow = 0.0;
+varying vec3 wp;
+varying vec3 tint;
+varying float top;
+void vertex() {
+	tint = COLOR.rgb;
+	top = VERTEX.y + 0.5;
+	float a = atan(VERTEX.x, VERTEX.z);
+	VERTEX.xz *= 1.0 + sin(a * 5.0 + VERTEX.y * 4.0) * 0.06 * (1.0 - top);
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+float h(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float vn(vec2 p) {
+	vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y);
+}
+void fragment() {
+	float n = vn(wp.xz * 0.08 + wp.y * 0.1) * 0.6 + vn(wp.xz * 0.4) * 0.4;
+	float gully = smoothstep(0.4, 0.8, vn(vec2(atan(wp.x, wp.z) * 20.0, wp.y * 0.05)));
+	vec3 c = tint * (0.75 + 0.4 * n) * (1.0 - gully * 0.2);
+	float cap = smoothstep(0.92 - snow * 0.55, 1.0 - snow * 0.55, top + (n - 0.5) * 0.25) * step(0.01, snow);
+	c = mix(c, vec3(0.86, 0.88, 0.92), cap);
+	ALBEDO = c;
+	ROUGHNESS = 0.9;
+	SPECULAR = 0.2;
+}
+"""
+	sm.shader = sh
+	# neve in cima: tanta sul passo innevato, un po' sulle Alpi del prato, mai su deserto e spiaggia
+	sm.set_shader_parameter("snow", {"pine": 1.0, "round": 0.55}.get(th.get("tree", ""), 0.0))
+	return sm
 
 
 # ---------------------------------------------------------------- ambientazioni: alberi, mare, luci, effetti
@@ -1421,80 +1687,67 @@ func _trees(spots: Array[Vector3], rng: RandomNumberGenerator) -> void:
 			cone.bottom_radius = 1.0
 			cone.height = 1.6
 			cone.radial_segments = 9
-			var mt := _multi(trunk, Color("5a3d29"), n)
-			var mc := _multi(cone, Color.WHITE, n * 2)
-			var snow := _multi(cone, Color.WHITE, n)
+			cone.rings = 2
+			var mt := _multi(trunk, Color("4a3426"), n)
+			_bark(mt)
+			# abete: quattro palchi di rami sempre più stretti, neve sopra i rami
+			var tiers := 4
+			var mc := _multi(cone, Color.WHITE, n * tiers)
+			_foliage(mc, 1.0 if th.get("terrain", [Color.WHITE])[0].v > 0.8 else 0.0)
 			for i in n:
-				var s := rng.randf_range(0.8, 1.6)
+				var s := rng.randf_range(0.8, 1.7)
 				var p := spots[i]
 				mt.multimesh.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * s), p + Vector3(0, 0.5 * s, 0)))
-				var col := (leaf[0] as Color).lerp(leaf[1], rng.randf())
-				mc.multimesh.set_instance_transform(i * 2, Transform3D(Basis().scaled(Vector3(1.2, 1.0, 1.2) * s), p + Vector3(0, 1.6 * s, 0)))
-				mc.multimesh.set_instance_transform(i * 2 + 1, Transform3D(Basis().scaled(Vector3(0.85, 0.9, 0.85) * s), p + Vector3(0, 2.5 * s, 0)))
-				mc.multimesh.set_instance_color(i * 2, col)
-				mc.multimesh.set_instance_color(i * 2 + 1, col.lightened(0.05))
-				snow.multimesh.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(0.45, 0.45, 0.45) * s), p + Vector3(0, 3.0 * s, 0)))
-				snow.multimesh.set_instance_color(i, Color("f5f8fb"))
+				mt.multimesh.set_instance_color(i, Color("4a3426").darkened(rng.randf() * 0.2))
+				var col := EnvLook.mute((leaf[0] as Color).lerp(leaf[1], rng.randf()), 0.75, 0.85)
+				var yaw := Basis(Vector3.UP, rng.randf() * TAU)
+				for j in tiers:
+					var f := float(j) / tiers
+					var w := lerpf(1.25, 0.45, f) * s
+					var b := yaw * Basis().scaled(Vector3(w, lerpf(0.95, 0.7, f) * s, w))
+					mc.multimesh.set_instance_transform(i * tiers + j, Transform3D(b, p + Vector3(0, (1.35 + f * 2.1) * s, 0)))
+					mc.multimesh.set_instance_color(i * tiers + j, col.lightened(f * 0.06))
 		"cactus":
-			var col_m := CylinderMesh.new()
-			col_m.top_radius = 0.22
-			col_m.bottom_radius = 0.25
-			col_m.height = 1.0
-			col_m.radial_segments = 10
-			var mc := _multi(col_m, Color.WHITE, n * 5)
-			var rocks := SphereMesh.new()
-			rocks.radius = 1.0
-			rocks.height = 1.4
-			rocks.radial_segments = 7
-			rocks.rings = 4
-			var mr := _multi(rocks, Color.WHITE, n)
+			# saguari costolati con 0, 1 o 2 braccia e rocce d'arenaria a strati: tre varianti ciascuno
+			var cact := []
+			var rks := []
+			var rock_base := EnvLook.mute((th["hill"][0] as Color).lerp(th["hill"][1], 0.5), 0.8, 0.95)
+			for v in 3:
+				var mc := _multi(SK.saguaro(rng, [2, 1, 0][v]), Color.WHITE, 0)
+				(mc.material_override as StandardMaterial3D).roughness = 0.75
+				cact.append([mc, []])
+				var mr := _multi(SK.rock(rng, rock_base), Color.WHITE, 0)
+				rks.append([mr, []])
 			for i in n:
-				var s := rng.randf_range(0.8, 1.5)
+				var s := rng.randf_range(0.8, 1.4)
 				var p := spots[i]
-				var b := Basis(Vector3.UP, rng.randf() * TAU)
-				var col := (leaf[0] as Color).lerp(leaf[1], rng.randf())
-				var parts := [
-					[Vector3(0, 1.3, 0), Vector3(1, 2.6, 1)],
-					[Vector3(0.45, 1.3, 0), Vector3(0.6, 0.6, 0.6)],
-					[Vector3(0.6, 1.8, 0), Vector3(0.6, 1.1, 0.6)],
-					[Vector3(-0.45, 1.0, 0), Vector3(0.6, 0.6, 0.6)],
-					[Vector3(-0.6, 1.4, 0), Vector3(0.6, 0.9, 0.6)],
-				]
-				for j in 5:
-					var off: Vector3 = parts[j][0]
-					var sc: Vector3 = parts[j][1]
-					var pb := b * Basis().scaled(sc * s)
-					if j == 1 or j == 3:
-						pb = b * Basis(Vector3.FORWARD, PI * 0.5) * Basis().scaled(sc * s)
-					mc.multimesh.set_instance_transform(i * 5 + j, Transform3D(pb, p + b * (off * s)))
-					mc.multimesh.set_instance_color(i * 5 + j, col)
+				var b := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * s)
+				var tint := Color.WHITE.lerp(Color(0.85, 0.95, 0.8), rng.randf())
+				cact[i % 3][1].append([Transform3D(b, p), tint])
 				var rp := p + Vector3(rng.randf_range(-2, 2), 0, rng.randf_range(-2, 2))
 				var rs := rng.randf_range(0.4, 1.1)
-				mr.multimesh.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(rs * 1.3, rs * 0.7, rs)), rp))
-				mr.multimesh.set_instance_color(i, (th["hill"][0] as Color).lerp(th["hill"][1], rng.randf()))
+				var rb := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(rs, rs * rng.randf_range(0.8, 1.3), rs))
+				rks[(i * 7 + 1) % 3][1].append([Transform3D(rb, rp), Color.WHITE.darkened(rng.randf() * 0.15)])
+			for grp in cact + rks:
+				_fill(grp[0], grp[1])
 		"palm":
-			var trunk := CylinderMesh.new()
-			trunk.top_radius = 0.1
-			trunk.bottom_radius = 0.17
-			trunk.height = 1.0
-			trunk.radial_segments = 8
-			var leaf_m := BoxMesh.new()
-			leaf_m.size = Vector3(1.6, 0.04, 0.35)
-			var mt := _multi(trunk, Color("8a6a45"), n)
-			var ml := _multi(leaf_m, Color.WHITE, n * 7)
+			# palme: tronco curvo ad anelli e fronde arcuate, tre varianti in un'unica mesh ciascuna
+			var pal := []
+			for v in 3:
+				var ml := _multi(SK.palm(rng), Color.WHITE, 0)
+				var m := ml.material_override as StandardMaterial3D
+				m.cull_mode = BaseMaterial3D.CULL_DISABLED
+				m.backlight_enabled = true
+				m.backlight = Color(0.25, 0.3, 0.12)
+				m.roughness = 0.75
+				pal.append([ml, []])
 			for i in n:
-				var s := rng.randf_range(0.9, 1.4)
-				var p := spots[i]
-				var lean := Basis(Vector3.UP, rng.randf() * TAU) * Basis(Vector3.RIGHT, rng.randf_range(0.05, 0.22))
-				var h := 3.6 * s
-				mt.multimesh.set_instance_transform(i, Transform3D(lean * Basis().scaled(Vector3(s, h, s)), p + lean * Vector3(0, h * 0.5, 0)))
-				var top := p + lean * Vector3(0, h, 0)
-				var col := (leaf[0] as Color).lerp(leaf[1], rng.randf())
-				for j in 7:
-					var a := TAU * j / 7.0 + rng.randf() * 0.3
-					var lb := Basis(Vector3.UP, a) * Basis(Vector3.FORWARD, -0.45) * Basis().scaled(Vector3.ONE * s)
-					ml.multimesh.set_instance_transform(i * 7 + j, Transform3D(lb, top + Basis(Vector3.UP, a) * Vector3(0.7 * s, -0.25 * s, 0)))
-					ml.multimesh.set_instance_color(i * 7 + j, col)
+				var s := rng.randf_range(0.85, 1.3)
+				var b := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * s)
+				var tint := Color.WHITE.lerp(Color(0.9, 1.0, 0.85), rng.randf())
+				pal[i % 3][1].append([Transform3D(b, spots[i]), tint])
+			for grp in pal:
+				_fill(grp[0], grp[1])
 		"city":
 			_buildings(spots, rng)
 		_:
@@ -1508,7 +1761,8 @@ func _trees(spots: Array[Vector3], rng: RandomNumberGenerator) -> void:
 			crown.height = 1.8
 			crown.radial_segments = 14
 			crown.rings = 8
-			var mt := _multi(trunk, Color("5b4330"), n)
+			var mt := _multi(trunk, Color("4f3b2c"), n)
+			_bark(mt)
 			var parts := 5
 			var mc := _multi(crown, Color.WHITE, n * parts)
 			_foliage(mc)
@@ -1516,7 +1770,8 @@ func _trees(spots: Array[Vector3], rng: RandomNumberGenerator) -> void:
 				var s := rng.randf_range(0.8, 1.5)
 				var b := Basis().scaled(Vector3.ONE * s)
 				mt.multimesh.set_instance_transform(i, Transform3D(b, spots[i] + Vector3(0, 1.0 * s, 0)))
-				var base_col := (leaf[0] as Color).lerp(leaf[1], rng.randf()).darkened(0.12)
+				mt.multimesh.set_instance_color(i, Color("4f3b2c").darkened(rng.randf() * 0.2))
+				var base_col := EnvLook.mute((leaf[0] as Color).lerp(leaf[1], rng.randf()), 0.72, 0.8)
 				for j in parts:
 					var off := Vector3(rng.randf_range(-0.7, 0.7), rng.randf_range(2.2, 3.4), rng.randf_range(-0.7, 0.7))
 					if j == 0:
@@ -1527,28 +1782,77 @@ func _trees(spots: Array[Vector3], rng: RandomNumberGenerator) -> void:
 					mc.multimesh.set_instance_color(i * parts + j, base_col.lightened(rng.randf_range(-0.08, 0.1)))
 
 
-## Chiome degli alberi: macchie di luce e ombra tra le foglie.
-func _foliage(mi: MultiMeshInstance3D) -> void:
+## Chiome degli alberi e cespugli: masse di foglie irregolari, interno in ombra, controluce,
+## un filo di vento. Colori dalla tinta dell'istanza.
+func _foliage(mi: MultiMeshInstance3D, snow := 0.0) -> void:
+	var sm := ShaderMaterial.new()
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+uniform float snow = 0.0;
+varying vec3 lp;
+varying vec3 tint;
+varying float wy;
+float h3(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+float vn3(vec3 p) {
+	vec3 i = floor(p); vec3 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+	float a = mix(mix(h3(i), h3(i + vec3(1, 0, 0)), f.x), mix(h3(i + vec3(0, 1, 0)), h3(i + vec3(1, 1, 0)), f.x), f.y);
+	float b = mix(mix(h3(i + vec3(0, 0, 1)), h3(i + vec3(1, 0, 1)), f.x), mix(h3(i + vec3(0, 1, 1)), h3(i + vec3(1, 1, 1)), f.x), f.y);
+	return mix(a, b, f.z);
+}
+void vertex() {
+	lp = VERTEX;
+	tint = pow(COLOR.rgb, vec3(2.2));
+	vec3 w = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	float n = vn3(VERTEX * 2.2 + w.xzx * 0.1) - 0.5;
+	VERTEX += NORMAL * n * 0.32;
+	VERTEX.x += sin(TIME * 1.3 + w.x * 0.7 + w.z * 0.5) * 0.025 * max(VERTEX.y, 0.0);
+	wy = (MODEL_MATRIX * vec4(NORMAL, 0.0)).y;
+}
+void fragment() {
+	float clump = vn3(lp * 6.0);
+	float leaf = vn3(lp * 22.0);
+	float occl = clamp(0.45 + 0.55 * (lp.y * 0.5 + 0.5), 0.0, 1.0);
+	vec3 c = tint * (0.55 + 0.45 * clump) * (0.82 + 0.3 * leaf) * occl;
+	// cime più chiare e giallognole dove batte il sole
+	c = mix(c, c * vec3(1.15, 1.12, 0.85), smoothstep(0.3, 0.9, wy) * 0.35);
+	float sn = smoothstep(0.45, 0.8, wy + (clump - 0.5) * 0.9) * snow * 0.85;
+	c = mix(c, vec3(0.88, 0.9, 0.93), sn);
+	ALBEDO = c;
+	ROUGHNESS = mix(0.78, 0.55, sn);
+	SPECULAR = 0.3;
+	BACKLIGHT = tint * 0.45 * (1.0 - sn);
+	vec3 g = vec3(vn3(lp * 14.0 + 1.0), vn3(lp * 14.0 + 7.0), vn3(lp * 14.0 + 13.0)) - 0.5;
+	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4(g, 0.0)).xyz * 0.9);
+}
+"""
+	sm.shader = sh
+	sm.set_shader_parameter("snow", snow)
+	mi.material_override = sm
+
+
+## Corteccia: venature verticali e tinta del legno dell'istanza.
+func _bark(mi: MultiMeshInstance3D) -> void:
 	var sm := ShaderMaterial.new()
 	var sh := Shader.new()
 	sh.code = """
 shader_type spatial;
 varying vec3 lp;
 varying vec3 tint;
-void vertex() {
-	lp = VERTEX;
-	tint = COLOR.rgb;
-	float n = sin(VERTEX.x * 7.0) * sin(VERTEX.y * 6.0) * sin(VERTEX.z * 8.0);
-	VERTEX += NORMAL * n * 0.12;
+void vertex() { lp = VERTEX; tint = pow(COLOR.rgb, vec3(2.2)); }
+float h(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float vn(vec2 p) {
+	vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y);
 }
-float h(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
 void fragment() {
-	float leaves = h(floor(lp * 9.0));
-	float shade = 0.75 + 0.35 * leaves;
-	ALBEDO = tint * shade * (0.8 + 0.25 * clamp(lp.y, 0.0, 1.0));
-	ROUGHNESS = 0.85;
-	SPECULAR = 0.25;
-	BACKLIGHT = tint * 0.35;
+	float a = atan(lp.x, lp.z);
+	float ridge = vn(vec2(a * 6.0, lp.y * 3.0));
+	vec3 c = tint * (0.6 + 0.55 * ridge);
+	c *= 0.75 + 0.25 * smoothstep(-0.5, 0.2, lp.y);
+	ALBEDO = c;
+	ROUGHNESS = 0.92;
+	SPECULAR = 0.2;
 }
 """
 	sm.shader = sh

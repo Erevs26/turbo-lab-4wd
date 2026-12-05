@@ -547,6 +547,7 @@ func _upgrade_row(id: String) -> Control:
 	var l := GD.lv(id)
 	var t := Label.new()
 	t.text = "%s  ·  livello %d — %s" % [GD.STATIONS[id]["name"], l, GD.LV_NAMES[l]]
+	t.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	t.add_theme_font_size_override("font_size", 19)
 	t.add_theme_color_override("font_color", INK)
 	v.add_child(t)
@@ -556,12 +557,14 @@ func _upgrade_row(id: String) -> Control:
 	v.add_child(pips)
 	var d := Label.new()
 	d.text = GD.STATIONS[id]["desc"]
+	d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	d.add_theme_font_size_override("font_size", 14)
 	d.add_theme_color_override("font_color", MUTED)
 	v.add_child(d)
 	if id == "vernice" and not GD.paint_open():
 		var lk := Label.new()
 		lk.text = "🔒 La cabina si apre finendo il capitolo %d della Storia" % GD.PAINT_CHAPTER
+		lk.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		lk.add_theme_font_size_override("font_size", 14)
 		lk.add_theme_color_override("font_color", PRICE)
 		v.add_child(lk)
@@ -595,6 +598,7 @@ func _upgrade_row(id: String) -> Control:
 	var why := GD.can_upgrade(id)
 	var b := Button.new()
 	b.custom_minimum_size = Vector2(0, 42)
+	b.clip_text = true   # testi lunghi non allargano la finestra
 	if GD.busy(id):
 		b.text = "In costruzione…"
 		_btn_style(b, Color("fff8e5"), Color("fff8e5"), INK)
@@ -604,6 +608,7 @@ func _upgrade_row(id: String) -> Control:
 	else:
 		b.text = why
 		_btn_style(b, Color("f0f2f2"), Color("f0f2f2"), MUTED)
+		b.add_theme_font_size_override("font_size", 14)
 	b.pressed.connect(func():
 		var w := GD.start_upgrade(id)
 		if w != "":
@@ -763,7 +768,8 @@ func _page_parts(cat_id: String, filter := "") -> void:
 		var col := Color(str(p.get("color", "607d8b")))
 		if cat_id == "gomme":
 			col = Color(str(p.get("rim", "e0e0e0")))
-		g.add_child(_card(CAT_ICON.get(cat_id, cat_id), col, p["name"], PartInfo.line(p), GD.part_price(id), state, func():
+		var pic: String = ("part:" + id) if load("res://scripts/bench_ui.gd").part_tex(id) != null else CAT_ICON.get(cat_id, cat_id)
+		g.add_child(_card(pic, col, p["name"], PartInfo.line(p), GD.part_price(id), state, func():
 			if own:
 				return
 			var w := GD.buy_part(id)
@@ -880,6 +886,11 @@ class Thumb extends Control:
 			_skin(kind.substr(5), c, s)
 		elif kind.begins_with("decor_"):
 			_decor(kind.substr(6), c, s)
+		elif kind.begins_with("part:"):
+			var tex: Texture2D = load("res://scripts/bench_ui.gd").part_tex(kind.substr(5))
+			if tex:
+				var side := minf(size.x, size.y) * 0.96
+				draw_texture_rect(tex, Rect2(c - Vector2(side, side) * 0.5, Vector2(side, side)), false)
 		else:
 			Icons.draw_icon(self, kind, c, s, col, Color("f7f8f8"))
 		if dim:

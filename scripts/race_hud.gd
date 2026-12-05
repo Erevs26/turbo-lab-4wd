@@ -358,3 +358,114 @@ class Minimap extends Control:
 			for q in [[s + 2.5, Color.WHITE if c.is_player else Color(0, 0, 0, 0.8)], [s, c.color]]:
 				var z: float = q[0]
 				_dyn.draw_colored_polygon(PackedVector2Array([p + dir * z * 1.15, p - dir * z * 0.8 + r * z * 0.8, p - dir * z * 0.4, p - dir * z * 0.8 - r * z * 0.8]), q[1])
+
+
+## Indicatore del vento: una macchinina vista dall'alto e una freccia che la spinge di lato
+## (verso destra o sinistra dello schermo, come la spinge davvero il vento). La freccia cresce
+## e cambia colore con le raffiche; le scie scorrono nella direzione del vento.
+class WindGauge extends Control:
+	var title := "NIENTE VENTO"
+	var dir := 1.0
+	var level := 0            # 0 calma, 1 leggero, 2 forte, 3 fortissimo
+	var source: Callable      # restituisce la spinta del vento in questo momento
+	var acc := 0.0
+	var t := 0.0
+
+	func _init() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		custom_minimum_size = Vector2(232, 96)
+		size = custom_minimum_size
+
+	func _process(delta: float) -> void:
+		t += delta
+		var target := 0.0
+		if source.is_valid():
+			target = float(source.call())
+		acc = lerpf(acc, target, 1.0 - exp(-6.0 * delta))
+		queue_redraw()
+
+	func _panel(r: Rect2) -> void:
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = GLASS
+		sb.set_corner_radius_all(14)
+		sb.border_color = LINE
+		sb.set_border_width_all(1)
+		sb.border_width_top = 2
+		sb.shadow_color = Color(0, 0, 0, 0.35)
+		sb.shadow_size = 8
+		draw_style_box(sb, r)
+
+	func _text(pos: Vector2, s: String, fs: int, col: Color, w := -1.0) -> void:
+		var f := ThemeDB.fallback_font
+		draw_string_outline(f, pos, s, HORIZONTAL_ALIGNMENT_LEFT, w, fs, 4, Color(0, 0, 0, 0.75))
+		draw_string(f, pos, s, HORIZONTAL_ALIGNMENT_LEFT, w, fs, col)
+
+	static func _heat(k: float) -> Color:
+		var cool := Color("6fd6ff")
+		var warm := Color("ffd23f")
+		var hot := Color("ff5a2a")
+		return cool.lerp(warm, k * 2.0) if k < 0.5 else warm.lerp(hot, (k - 0.5) * 2.0)
+
+	func _draw() -> void:
+		var W := size.x
+		_panel(Rect2(Vector2.ZERO, size))
+		var k := clampf(absf(acc) / 260.0, 0.0, 1.0) if level > 0 else 0.0
+		var col := _heat(k) if level > 0 else DIM
+		_text(Vector2(12, 21), title, 14, col if level > 0 else Color.WHITE, W - 62.0)
+		# tacche della forza (fissa della pista)
+		for i in 3:
+			var h := 6.0 + i * 4.0
+			var on := i < level
+			draw_rect(Rect2(W - 44 + i * 10, 22 - h, 7, h), _heat(0.25 + i * 0.37) if on else Color(1, 1, 1, 0.16))
+		# zona del disegno
+		var area := Rect2(10, 30, W - 20, size.y - 38)
+		var cy := area.position.y + area.size.y * 0.5
+		var cx := area.position.x + area.size.x * 0.5
+		var s := dir if absf(acc) < 1.0 else signf(acc)
+		# scie che scorrono nel verso del vento
+		if level > 0:
+			var sp := 40.0 + 160.0 * k
+			for i in 7:
+				var y := area.position.y + 6 + fmod(i * 17.3, area.size.y - 12)
+				var len := 14.0 + fmod(i * 11.7, 18.0)
+				var x := fmod(t * sp + i * 53.0, area.size.x + len)
+				var xa := area.position.x + (x if s > 0 else area.size.x - x)
+				var xb := xa - len * s
+				var a := 0.35 + 0.4 * k
+				var edge := minf(minf(xa, xb) - area.position.x, area.end.x - maxf(xa, xb))
+				a *= clampf(edge / 14.0, 0.0, 1.0)
+				draw_line(Vector2(xb, y), Vector2(xa, y + sin(t * 5.0 + i) * 1.5), Color(0.8, 0.95, 1.0, a), 2.5, true)
+		# macchinina spinta di lato (si sposta un po' con le raffiche)
+		var car_c := Vector2(cx + s * 7.0 * k + sin(t * 9.0) * 1.2 * k, cy)
+		var tilt := s * 0.12 * k
+		draw_set_transform(car_c, tilt, Vector2.ONE)
+		for wx in [-10.0, 10.0]:
+			for wy in [-10.0, 10.0]:
+				draw_rect(Rect2(wx - 3, wy - 5, 6, 10), Color(0.08, 0.08, 0.1))
+		var body := StyleBoxFlat.new()
+		body.bg_color = Color("ff8a1f")
+		body.set_corner_radius_all(6)
+		draw_style_box(body, Rect2(-8, -18, 16, 36))
+		draw_rect(Rect2(-5, -6, 10, 9), Color(0.1, 0.15, 0.22))
+		draw_rect(Rect2(-9, 13, 18, 4), Color(0.12, 0.12, 0.14))
+		draw_set_transform_matrix(Transform2D.IDENTITY)
+		if level == 0:
+			return
+		# freccia dal lato del vento verso la macchina
+		var tip_x := car_c.x - s * 20.0
+		var tail_x := tip_x - s * (34.0 + 46.0 * k)
+		var th := 5.0 + 7.0 * k
+		var head := 14.0 + 6.0 * k
+		var pulse := 1.0 + 0.06 * sin(t * 8.0) * k
+		var hy := (th * 0.5 + 6.0 + 4.0 * k) * pulse
+		var base_x := tip_x - s * head
+		var pts := PackedVector2Array([
+			Vector2(tail_x, cy - th * 0.5), Vector2(base_x, cy - th * 0.5), Vector2(base_x, cy - hy),
+			Vector2(tip_x, cy), Vector2(base_x, cy + hy), Vector2(base_x, cy + th * 0.5), Vector2(tail_x, cy + th * 0.5)])
+		if s < 0:
+			pts.reverse()
+		var outline := pts.duplicate()
+		outline.append(pts[0])
+		draw_polyline(outline, Color(0, 0, 0, 0.6), 4.0, true)
+		draw_colored_polygon(pts, col)
+		draw_line(Vector2(tail_x, cy - th * 0.18), Vector2(base_x, cy - th * 0.18), Color(1, 1, 1, 0.35), 2.0)

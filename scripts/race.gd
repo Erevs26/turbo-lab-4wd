@@ -27,7 +27,8 @@ var view: View3D
 var builds: Array = []
 var t := 0.0
 var phase := 0   # 0 conto alla rovescia, 1 gara, 2 finita
-var countdown := 3.5
+var countdown := 4.6          # semafori: si accendono 5 luci, poi si spengono ed è il VIA
+var lights_out := 0.0         # quanto resta acceso il verde dopo il via
 var finish_order: Array = []
 var end_timer := -1.0
 var autoplay := false
@@ -55,6 +56,7 @@ var lap_box: Hud.LapBox
 var dash: Hud.Dash
 var top_kmh := 20.0        # velocità massima vera della macchina (come sul rullo)
 var lap_seen := 0
+var _lit_shown := 0
 var lap_t0 := 0.0
 var msg_label: Label
 var minimap: Hud.Minimap
@@ -62,7 +64,7 @@ var btn_boost: Hud.HudButton
 var btn_brake: Hud.HudButton
 var btn_special: Hud.HudButton
 var sign_label: Label
-var weather_label: Label
+var wind_gauge: Hud.WindGauge
 var _snd_air := false
 var _snd_walls := 0
 var _snd_state := 0
@@ -130,7 +132,8 @@ var _player_stats := {}
 
 
 func _spawn_cars() -> void:
-	var grid := [[1, 0.0, 0], [0, 0.0, 0], [2, 0.0, 0], [1, -9.0, -1]]
+	# griglia dietro il portale di partenza: si parte dal giro -1 e il traguardo porta al giro 0
+	var grid := [[1, -7.0, -1], [0, -7.0, -1], [2, -7.0, -1], [1, -16.0, -1]]
 	var entries := [{"player": true}]
 	for b in Catalog.BOT_BUILDS:
 		entries.append(b)
@@ -193,15 +196,29 @@ func _physics_process(delta: float) -> void:
 			_update_view(delta)
 			return
 		countdown -= delta
-		var n := ceili(countdown)
-		msg_label.text = str(n) if n <= 3 and n > 0 else ""
+		# una colonna rossa ogni 0,7 s, poi una breve attesa, poi luci verdi: VIA!
+		var lit := clampi(int((4.6 - countdown - 0.3) / 0.7) + 1, 0, 5) if countdown < 4.3 else 0
+		view.set_start_lights(lit, false)
+		msg_label.text = ""
+		if lit > _lit_shown:
+			sfx.play("blip", 0.75)
+		_lit_shown = lit
 		if countdown <= 0.0:
 			phase = 1
-			_show_msg("VIA!", 1.0)
+			view.set_start_lights(0, true)
+			lights_out = 1.2
+			sfx.play("blip", 1.5)
+			var go := GoBurst.new()
+			go.set_anchors_preset(Control.PRESET_FULL_RECT)
+			hud.add_child(go)
 		_update_view(delta)
 		return
 
 	t += delta
+	if lights_out > 0.0:
+		lights_out -= delta
+		if lights_out <= 0.0:
+			view.set_start_lights(0, false)
 	if not player.use_brain:
 		player.push_input(t, Input.is_action_pressed("boost"), Input.is_action_pressed("brake"))
 		if Input.is_action_just_pressed("lane_left"):
@@ -354,7 +371,7 @@ func _update_view(_delta: float) -> void:
 		warn_label.text = ""
 	warn_label.add_theme_color_override("font_color", Color("ff3b30") if risk_s > 0.8 else Color("ffd23f"))
 	warn_label.modulate.a = 1.0 if risk_s <= 0.8 else 0.6 + 0.4 * sin(t * 18.0)
-	track_label.modulate.a = clampf(countdown, 0.0, 1.0) if phase == 0 else maxf(0.0, track_label.modulate.a - _delta)
+	track_label.modulate.a = 0.0   # niente nome della pista sopra la partenza
 	# temperatura della scheda motore (solo se scalda)
 	if float(player.fx.get("esc_heat", 0.0)) > 1.0:
 		var bars := int(round(player.heat * 8.0))
@@ -548,6 +565,8 @@ func _end_race() -> void:
 		var race_mode := Game.mode
 		Game.add_credits(reward)
 		mode_msg = Modes.record(rank.map(func(c): return c.car_name), place + 1)
+		if Game.mode == "event":
+			mode_msg = load("res://scripts/events.gd").record(place + 1)
 		var full: bool = player.finish_time > 0.0 and Game.mode != "tutorial"
 		records = Game.record_times(Game.race_track, player.finish_time if full else -1.0, lap_box.best)
 		xp_info = Game.record_race(place + 1, race_mode)
@@ -612,13 +631,14 @@ func _build_hud() -> void:
 	btn_brake = _hud_button("FRENO", "freno", "brake", 150, Color("ff4a3d"))
 	btn_boost = _hud_button("TURBO", "turbo", "boost", 160, Color("2fd36b"))
 	btn_special = _hud_button("", player.style, "special", 122, player.special_color())
-	weather_label = _label(17)
 	var w: Dictionary = track_def.get("weather", {})
 	var strength: float = float(w.get("wind", 0.0)) + float(w.get("gust", 0.0))
-	var n_ar := 0 if strength <= 0.0 else (1 if strength < 150.0 else (2 if strength < 280.0 else 3))
-	var ar := ("►" if int(w.get("dir", 1)) > 0 else "◄").repeat(n_ar)
-	weather_label.text = "%s %s" % [w.get("name", "NIENTE VENTO"), ar]
-	weather_label.add_theme_color_override("font_color", Color("9fe3ff") if n_ar < 2 else Color("ffd23f"))
+	wind_gauge = Hud.WindGauge.new()
+	wind_gauge.title = str(w.get("name", "NIENTE VENTO"))
+	wind_gauge.dir = 1.0 if int(w.get("dir", 1)) > 0 else -1.0
+	wind_gauge.level = 0 if strength <= 0.0 else (1 if strength < 150.0 else (2 if strength < 280.0 else 3))
+	wind_gauge.source = func() -> float: return player.wind_accel()
+	hud.add_child(wind_gauge)
 	sign_label = _label(21)
 	sign_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sign_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
@@ -661,7 +681,7 @@ func _layout_hud() -> void:
 	btn_brake.position = Vector2(104, vs.y - 100)
 	btn_boost.position = Vector2(vs.x - 108, vs.y - 104)
 	btn_special.position = Vector2(vs.x - 264, vs.y - 82)
-	weather_label.position = Vector2(14, 224)
+	wind_gauge.position = Vector2(14, 222)
 	sign_label.position = Vector2(330, vs.y - 96)   # tra i pulsanti, senza coprirli
 	sign_label.size = Vector2(vs.x - 660, 84)
 
@@ -746,6 +766,8 @@ func _show_results(rank: Array, reward: int) -> void:
 			choices = [["GARAGE", "res://scenes/garage.tscn"], ["RIPROVA", "res://scenes/race.tscn"], ["STORIA ►", "res://scenes/story.tscn"]]
 		"ranked":
 			choices = [["GARAGE", "res://scenes/garage.tscn"], ["MENU", "res://scenes/main_menu.tscn"], ["TORNEO ►", "res://scenes/cup.tscn"]]
+		"event":
+			choices = [["GARAGE", "res://scenes/garage.tscn"], ["EVENTI", "res://scenes/events.tscn"], ["RIGIOCA", "res://scenes/race.tscn"]]
 		"tutorial":
 			choices = [["RIPROVA", "res://scenes/race.tscn"], ["CONTINUA ►", "res://scenes/main_menu.tscn"]]
 			if Game.tut_step == "menu":
@@ -945,3 +967,111 @@ static func fmt_time(sec: float) -> String:
 	if sec <= 0.0:
 		return "--"
 	return "%d:%05.2f" % [int(sec) / 60, fmod(sec, 60.0)]
+
+
+
+## Scritta GO! del via: entra di colpo da grande con un rimbalzo, onda d'urto, linee di velocità
+## e scintille, trema un attimo, poi vola verso lo schermo e sparisce. Si toglie da sola.
+class GoBurst extends Control:
+	const DUR := 1.5
+	var t := 0.0
+	var rays: Array = []
+	var sparks: Array = []
+
+	func _init() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var rng := RandomNumberGenerator.new()
+		rng.randomize()
+		for i in 28:
+			rays.append([rng.randf() * TAU, rng.randf_range(0.6, 1.2), rng.randf_range(2.0, 5.0)])
+		for i in 26:
+			var a := rng.randf() * TAU
+			sparks.append([Vector2.from_angle(a) * rng.randf_range(260.0, 620.0), rng.randf_range(3.0, 7.0),
+				Color("ffd23f") if i % 3 else Color("ffffff")])
+
+	func _process(delta: float) -> void:
+		t += delta
+		if t >= DUR:
+			queue_free()
+			return
+		queue_redraw()
+
+	static func _back_out(x: float) -> float:
+		var c1 := 2.2
+		var c3 := c1 + 1.0
+		return 1.0 + c3 * pow(x - 1.0, 3.0) + c1 * pow(x - 1.0, 2.0)
+
+	func _draw() -> void:
+		var c := Vector2(size.x * 0.5, size.y * 0.42)
+		var u := t / DUR
+		# lampo bianco iniziale
+		if t < 0.12:
+			draw_rect(Rect2(Vector2.ZERO, size), Color(1, 1, 1, 0.35 * (1.0 - t / 0.12)))
+		# linee di velocità che partono dal centro
+		if t < 0.7:
+			var k := t / 0.7
+			for r in rays:
+				var d := Vector2.from_angle(r[0])
+				var r0: float = 120.0 + k * 700.0 * float(r[1])
+				var r1: float = r0 + 140.0 * float(r[1]) * (1.0 - k)
+				draw_line(c + d * r0, c + d * r1, Color(1, 0.95, 0.75, 0.7 * (1.0 - k)), r[2])
+		# onde d'urto
+		for w in 2:
+			var tw := t - w * 0.12
+			if tw > 0.0 and tw < 0.6:
+				var k := tw / 0.6
+				draw_arc(c, 60.0 + k * 520.0, 0, TAU, 64, Color(1.0, 0.82, 0.25, 0.8 * (1.0 - k)), 14.0 * (1.0 - k) + 2.0, true)
+		# scintille
+		if t < 1.0:
+			var k := t / 1.0
+			var e := 1.0 - pow(1.0 - k, 2.0)
+			for sp in sparks:
+				var pos: Vector2 = c + (sp[0] as Vector2) * e + Vector2(0, 160.0 * k * k)
+				draw_circle(pos, sp[1] * (1.0 - k), Color(sp[2], 1.0 - k))
+		# scritta: entra con un rimbalzo, trema, poi vola verso lo schermo
+		var sc := 1.0
+		var a := 1.0
+		var rot := 0.0
+		if t < 0.32:
+			var k := t / 0.32
+			sc = 3.2 - (3.2 - 1.0) * _back_out(k)
+			rot = deg_to_rad(-10.0) * (1.0 - k)
+			a = clampf(k * 3.0, 0.0, 1.0)
+		elif t > 1.0:
+			var k := (t - 1.0) / (DUR - 1.0)
+			sc = 1.0 + k * k * 2.4
+			a = 1.0 - k
+		var shake := Vector2.ZERO
+		if t > 0.32 and t < 0.55:
+			var f := (0.55 - t) / 0.23
+			shake = Vector2(sin(t * 90.0), cos(t * 70.0)) * 7.0 * f
+		# respiro mentre resta in scena
+		if t >= 0.32 and t <= 1.0:
+			sc *= 1.0 + 0.04 * sin((t - 0.32) * 14.0)
+		var font := ThemeDB.fallback_font
+		var fs := 170
+		var txt := "GO!"
+		var tw2 := font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var base := Vector2(-tw2 * 0.5, fs * 0.36)
+		# corsivo da gara: un po' inclinato in avanti
+		draw_set_transform_matrix(Transform2D(rot, Vector2(sc, sc), -0.22, c + shake))
+		# alone
+		if t < 1.0:
+			draw_circle(Vector2(0, -fs * 0.05), tw2 * 0.62, Color(1.0, 0.55, 0.1, 0.18 * a))
+		# mentre vola via resta solo la scritta, sempre più trasparente
+		if t > 1.0:
+			a *= a
+		# ombra in profondità (strati)
+		for i in range(6, 0, -1):
+			draw_string(font, base + Vector2(i * 1.6, i * 2.2), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.55, 0.12, 0.0, a))
+		draw_string_outline(font, base, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 22, Color(0.08, 0.04, 0.02, a))
+		# riempimento: arancione sotto, giallo sopra, riflesso bianco in cima
+		draw_string(font, base, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1.0, 0.55, 0.08, a))
+		draw_string(font, base + Vector2(0, -6), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1.0, 0.84, 0.2, a))
+		draw_string_outline(font, base + Vector2(0, -6), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 4, Color(1, 1, 1, 0.55 * a))
+		# lampo che attraversa la scritta
+		if t > 0.3 and t < 0.75:
+			var k := (t - 0.3) / 0.45
+			var x := lerpf(-tw2 * 0.7, tw2 * 0.7, k)
+			draw_colored_polygon(PackedVector2Array([Vector2(x - 30, -fs * 0.7), Vector2(x + 10, -fs * 0.7), Vector2(x - 10, fs * 0.35), Vector2(x - 50, fs * 0.35)]), Color(1, 1, 1, 0.45 * a * sin(k * PI)))
+		draw_set_transform_matrix(Transform2D.IDENTITY)

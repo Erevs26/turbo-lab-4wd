@@ -14,6 +14,7 @@ extends RefCounted
 ## con tazza, matita, righello, pile e la scatola del kit.
 
 const MK = preload("res://scripts/mesh_kit.gd")
+const EnvLook = preload("res://scripts/env_look.gd")
 
 const ROOM := Rect2(-5.6, -4.0, 10.6, 9.2)    # x, z, larghezza, profondità (32 x 28 m)
 const LIFT := Vector3(0.0, 0.0, 1.1)
@@ -46,6 +47,10 @@ static func default_look() -> Dictionary:
 
 
 static func build(root: Node3D, look := {}) -> Dictionary:
+	# luce e ambiente più naturali (vedi env_look.gd): si applica all'ambiente della scena
+	var env := EnvLook.find_env(root)
+	if env:
+		EnvLook.apply_garage(env)
 	var lk := default_look()
 	lk.merge(look, true)
 	var out := {"flicker": [], "spin": [], "beacons": [], "bay_locks": {}}
@@ -210,10 +215,17 @@ static func _skin(n: Node, lv := 2) -> void:
 					m.emission = src.albedo_color if lv < 5 else Color("4fe8ff")
 					m.emission_energy_multiplier = 0.6 if lv == 1 else 2.5
 				else:
+					# vernice industriale: colori un filo spenti, mai lucidissimi; acciaio vero più riflettente
+					var hsv := src.albedo_color
+					m.albedo_color = Color.from_hsv(hsv.h, hsv.s * 0.85, hsv.v, hsv.a)
+					m.roughness = clampf(src.roughness, 0.3, 0.92)
+					if src.metallic > 0.8:
+						m.roughness = clampf(src.roughness, 0.22, 0.5)
+					m.vertex_color_is_srgb = false
 					match lv:
 						1:
-							m.albedo_color = src.albedo_color * Color(0.8, 0.66, 0.52)
-							m.roughness = 1.0
+							m.albedo_color = m.albedo_color * Color(0.8, 0.68, 0.56)
+							m.roughness = 0.95
 							m.metallic = src.metallic * 0.3
 						3:
 							m.metallic = maxf(src.metallic, 0.25)
@@ -348,8 +360,9 @@ static func _floor(root: Node3D, out: Dictionary, lk: Dictionary, skin: Dictiona
 	pm.size = Vector2(ROOM.size.x, ROOM.size.y)
 	fl.mesh = pm
 	fl.position = Vector3(ROOM.position.x + ROOM.size.x * 0.5, 0, ROOM.position.y + ROOM.size.y * 0.5)
-	# resina su cemento: lastre da 4 m, segni di gomme, macchie e graffi; crepe da rovinato,
-	# pannelli con fughe luminose da futuristico
+	# cemento industriale lisciato: inerti in superficie, segni della frattazzatrice, giunti tagliati
+	# ogni 4 m con gli spigoli sbrecciati, aloni d'olio lucidi, polvere opaca; crepe rare e sottili
+	# da rovinato, resina lucida da moderno, pannelli con fughe luminose da futuristico
 	var sm := _shader("""
 shader_type spatial;
 uniform vec3 c_a = vec3(0.33, 0.35, 0.37);
@@ -365,32 +378,57 @@ float vn(vec2 p) {
 	vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
 	return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y);
 }
-float fbm(vec2 p) { float r = 0.0; float a = 0.5; for (int i = 0; i < 5; i++) { r += a * vn(p); p *= 2.03; a *= 0.5; } return r; }
+float fbm(vec2 p) { float r = 0.0; float a = 0.5; for (int i = 0; i < 5; i++) { r += a * vn(p); p = p * 2.03 + 1.7; a *= 0.5; } return r; }
 void fragment() {
-	vec2 tile = wp.xz / 1.333;
+	vec2 p = wp.xz;
+	float dist = length(VERTEX);
+	float near = 1.0 - smoothstep(4.0, 14.0, dist);
+	vec2 tile = p / 1.333;
+	vec2 tid = floor(tile);
 	vec2 g = abs(fract(tile) - 0.5);
-	float joint = 1.0 - smoothstep(0.0, 0.006, 0.5 - max(g.x, g.y));
-	float n = fbm(wp.xz * 1.6);
-	float fine = vn(wp.xz * 40.0);
-	vec3 c = mix(c_a, c_b, n) * (0.93 + 0.1 * fine);
-	float chk = mod(floor(tile.x) + floor(tile.y), 2.0);
+	float jd = 0.5 - max(g.x, g.y);
+	// giunto sottile con lo spigolo un po' sbrecciato
+	float chip = vn(p * 30.0) * 0.004;
+	float joint = 1.0 - smoothstep(0.0015, 0.0045 + chip, jd);
+	float n = fbm(p * 0.9 + tid * 3.1);
+	float slab = h(tid) * 0.06 - 0.03;
+	vec3 base = mix(c_a, c_b, 0.5 + slab);
+	// macchie della gettata (nuvolette chiare e scure), tinta un filo calda
+	vec3 c = base * (0.86 + 0.22 * n) * vec3(1.0, 0.995, 0.98);
+	// segni circolari della frattazzatrice
+	float swirl = sin(length(fract(p * 0.9) - 0.5) * 40.0 + vn(p * 3.0) * 6.0) * 0.5 + 0.5;
+	c *= 1.0 + (swirl - 0.5) * 0.035 * (1.0 - tech);
+	// inerti: puntini chiari e scuri
+	float agg = h(floor(p * 160.0));
+	c *= mix(1.0, 0.9 + 0.2 * agg, near * (1.0 - tech * 0.8));
+	float chk = mod(tid.x + tid.y, 2.0);
 	c = mix(c, mix(c * 0.55, c * 1.35, chk), checker * 0.6);
-	float stain = smoothstep(0.6 - wear * 0.18, 0.82, fbm(wp.xz * 1.1 + 7.0));
-	c = mix(c, vec3(0.15, 0.14, 0.13), stain * (0.6 - tech * 0.5));
-	// crepe e polvere da officina abbandonata
-	float crack = 1.0 - smoothstep(0.0, 0.025, abs(fbm(wp.xz * 0.9 + 3.0) - 0.5));
-	crack *= step(0.45, vn(wp.xz * 0.7 + 11.0));
-	c = mix(c, vec3(0.08, 0.07, 0.06), crack * wear * 0.8);
-	c = mix(c, vec3(0.42, 0.36, 0.28), smoothstep(0.4, 0.9, fbm(wp.xz * 0.5 + 2.0)) * wear * 0.35);
+	// aloni d'olio e di gomma: scuri, un po' lucidi
+	float oil = smoothstep(0.62 - wear * 0.1, 0.8, fbm(p * 0.8 + 7.0));
+	c = mix(c, c * vec3(0.55, 0.53, 0.5), oil * (0.55 - tech * 0.45));
+	// polvere opaca negli angoli e lungo i muri, molta da rovinato
+	float dust = smoothstep(0.45, 0.85, fbm(p * 0.45 + 2.0));
+	c = mix(c, vec3(0.5, 0.46, 0.4), dust * (0.12 + wear * 0.3) * (1.0 - tech));
+	// crepe sottili che partono dai giunti (solo rovinato)
+	float cl = abs(fbm(p * 1.4 + 3.0) - 0.5);
+	float crack = (1.0 - smoothstep(0.0, 0.006, cl)) * step(0.62, vn(p * 0.5 + 11.0)) * near;
+	c = mix(c, c * 0.35, crack * wear);
 	// segni di gomme lungo la corsia d'ingresso
-	float lane = (1.0 - smoothstep(0.0, 0.1, abs(abs(wp.x) - 0.42))) * smoothstep(-0.5, 1.0, wp.z) * 0.18 * (0.5 + 0.5 * vn(wp.xz * vec2(30.0, 2.0)));
+	float lane = (1.0 - smoothstep(0.0, 0.08, abs(abs(p.x) - 0.42))) * smoothstep(-0.5, 1.0, p.y) * 0.16 * (0.5 + 0.5 * vn(p * vec2(30.0, 2.0)));
 	c *= 1.0 - lane * (1.0 - tech);
-	c *= 1.0 - joint * 0.55;
+	c *= 1.0 - joint * 0.45;
 	ALBEDO = c;
-	ROUGHNESS = mix(0.22 + 0.35 * n - stain * 0.12 + joint * 0.5, 0.08 + 0.1 * n, tech) + wear * 0.35;
-	SPECULAR = 0.55;
-	METALLIC = tech * 0.25;
-	EMISSION = glow * joint * smoothstep(0.5, 1.0, tech) * (0.7 + 0.3 * sin(TIME * 1.5 + wp.x * 0.8 + wp.z * 0.5));
+	float r = 0.58 + 0.18 * n - oil * 0.3 + dust * 0.2 + joint * 0.3;
+	r = mix(r, 0.12 + 0.1 * n + oil * 0.05, tech);
+	ROUGHNESS = clamp(r + wear * 0.2, 0.05, 1.0);
+	SPECULAR = 0.5;
+	METALLIC = tech * 0.2;
+	EMISSION = glow * joint * smoothstep(0.5, 1.0, tech) * (0.7 + 0.3 * sin(TIME * 1.5 + p.x * 0.8 + p.y * 0.5));
+	// micro-rilievo: inerti e giunti
+	vec2 e = vec2(0.002, 0.0);
+	float hx = vn((p + e.xy) * 120.0) - vn((p - e.xy) * 120.0);
+	float hz = vn((p + e.yx) * 120.0) - vn((p - e.yx) * 120.0);
+	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4(hx, 0.0, hz, 0.0)).xyz * 0.12 * near * (1.0 - tech));
 }
 """)
 	sm.set_shader_parameter("c_a", _v3(skin["floor"]))
@@ -466,28 +504,37 @@ float vn(vec2 p) {
 }
 void fragment() {
 	float u = abs(wn.x) > 0.5 ? wp.z : wp.x;
+	// blocchi di cemento 40 x 20 cm verniciati: fuga incassata, superficie porosa
 	vec2 b = vec2(u / 0.133, wp.y / 0.0667);
 	b.x += step(1.0, mod(floor(b.y), 2.0)) * 0.5;
 	vec2 f = fract(b);
-	float mortar = 1.0 - step(0.04, f.x) * step(f.x, 0.96) * step(0.07, f.y) * step(f.y, 0.93);
-	// pannelli grandi al posto dei blocchi quando è hi-tech
+	float mortar = 1.0 - smoothstep(0.02, 0.05, min(f.x, 1.0 - f.x) * 2.0) * smoothstep(0.03, 0.08, min(f.y, 1.0 - f.y));
 	vec2 pn = fract(vec2(u / 0.6, wp.y / 0.42));
 	float seam = 1.0 - step(0.012, pn.x) * step(pn.x, 0.988) * step(0.02, pn.y) * step(pn.y, 0.98);
 	vec3 c = wp.y < 0.33 ? c_base : c_wall;
 	float on_band = step(0.36, wp.y) * step(wp.y, 0.4);
-	c = mix(c, c_band, on_band);
-	c *= 0.95 + 0.08 * h(floor(b)) * (1.0 - tech);
-	c *= 1.0 - mortar * 0.12 * (1.0 - tech) - seam * 0.18 * tech;
-	// intonaco scrostato, muffa in basso, aloni di ruggine
-	float peel = smoothstep(0.55, 0.62, vn(vec2(u, wp.y) * 6.0)) * wear;
-	c = mix(c, vec3(0.55, 0.5, 0.45) * (0.9 + 0.2 * h(floor(b))), peel);
+	c = mix(c, c_band * 0.85, on_band);
+	float pore = vn(vec2(u, wp.y) * 160.0);
+	c *= (0.94 + 0.08 * h(floor(b))) * (0.95 + 0.07 * pore) * (1.0 - tech * 0.05);
+	c *= 1.0 - mortar * 0.16 * (1.0 - tech) - seam * 0.18 * tech;
+	// sporco: zona bassa annerita (schizzi, scarpe), colature sotto la fascia, più scuro in basso
+	float grime = smoothstep(0.12, 0.0, wp.y) * (0.6 + 0.4 * vn(vec2(u * 6.0, 1.0)));
+	float drip = smoothstep(0.6, 0.95, vn(vec2(u * 14.0, wp.y * 1.5))) * smoothstep(0.36, 0.2, wp.y) * step(0.12, wp.y);
+	c *= 1.0 - (grime * 0.35 + drip * 0.12) * (1.0 - tech * 0.8);
+	c *= 0.9 + 0.1 * smoothstep(0.0, 0.5, wp.y);
+	// intonaco scrostato, muffa in basso, aloni di ruggine (rovinato)
+	float peel = smoothstep(0.64, 0.7, vn(vec2(u, wp.y) * 24.0) * 0.55 + vn(vec2(u, wp.y) * 3.0) * 0.45) * wear;
+	c = mix(c, vec3(0.42, 0.4, 0.37) * (0.85 + 0.3 * vn(vec2(u, wp.y) * 90.0)), peel * 0.85);
 	c *= 1.0 - wear * 0.35 * smoothstep(0.35, 0.0, wp.y) * vn(vec2(u * 3.0, wp.y * 8.0));
-	c = mix(c, vec3(0.42, 0.24, 0.12), wear * 0.3 * smoothstep(0.75, 0.95, vn(vec2(u * 2.0, wp.y * 4.0) + 5.0)));
-	if (wn.y > 0.5) { c = mix(vec3(0.55, 0.57, 0.6), c_base * 1.4, tech); }
+	c = mix(c, vec3(0.36, 0.22, 0.12), wear * 0.25 * smoothstep(0.75, 0.95, vn(vec2(u * 2.0, wp.y * 4.0) + 5.0)));
+	if (wn.y > 0.5) { c = mix(vec3(0.5, 0.5, 0.5), c_base * 1.4, tech); }
 	ALBEDO = c;
-	ROUGHNESS = mix(0.8, 0.35, tech) + wear * 0.2;
+	ROUGHNESS = mix(0.85 + mortar * 0.1, 0.35, tech) + wear * 0.1;
 	METALLIC = tech * 0.3;
 	EMISSION = c_band * on_band * max(smoothstep(0.5, 1.0, tech), neon) * 2.2;
+	vec2 e = vec2(0.002, 0.0);
+	float hx = vn((vec2(u, wp.y) + e.xy) * 160.0) - vn((vec2(u, wp.y) - e.xy) * 160.0);
+	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4(wn.z * hx, 0.0, -wn.x * hx, 0.0)).xyz * 0.08);
 }
 """)
 	sm.set_shader_parameter("c_wall", _v3(skin["wall"]))
@@ -517,12 +564,16 @@ static func _walls(root: Node3D, out: Dictionary, lk: Dictionary, skin: Dictiona
 		parts.append([Vector3(w, h, t), Vector3((ends[0] + ends[1]) * 0.5, h * 0.5, z1 + t * 0.5)])
 	var occ := []
 	out["walls"] = occ
-	for p in parts:
+	var lv_room := _lv(lk, "struttura")
+	for i in parts.size():
+		var p: Array = parts[i]
 		var b := MK.box(root, p[0], p[1], Color.WHITE)
 		b.material_override = wm
 		var at: Vector3 = p[1]
 		var dir := Vector3(0, 0, signf(at.z)) if absf(at.z) > 3.5 else Vector3(signf(at.x), 0, 0)
 		occ.append({"node": b, "at": at, "out": dir, "tall": true})
+		if i < 3:
+			_wall_lamps(b, p[0], -dir, lv_room, skin)
 	# architrave sopra il portone: serve solo quando i muri sono alti (viste da vicino)
 	var beam := MK.box(root, Vector3(1.78, WALL_H * 3.4 - 1.2, t), Vector3(0, (WALL_H * 3.4 + 1.2) * 0.5, z1 + t * 0.5), Color.WHITE)
 	beam.material_override = wm
@@ -562,6 +613,65 @@ static func _walls(root: Node3D, out: Dictionary, lk: Dictionary, skin: Dictiona
 			gl.light_energy = 0.8
 			gl.omni_range = 1.6
 			root.add_child(gl)
+
+
+## Plafoniere a LED sui muri (solo geometria luminosa, nessuna luce in più): figlie del muro,
+## così spariscono con lui quando il muro sta davanti alla telecamera. Da rovinato una è spenta.
+static func _wall_lamps(wall: MeshInstance3D, size: Vector3, inward: Vector3, lv: int, skin: Dictionary) -> void:
+	var along_x := size.x > size.z
+	var length := size.x if along_x else size.z
+	var n := int(length / 2.2)
+	var y := WALL_H - 0.12 - WALL_H * 0.5
+	var lit := StandardMaterial3D.new()
+	lit.albedo_color = Color(0.95, 0.96, 1.0)
+	lit.emission_enabled = true
+	lit.emission = (skin["light"] as Color)
+	lit.emission_energy_multiplier = 0.9 if lv == 1 else 2.2
+	var dead := StandardMaterial3D.new()
+	dead.albedo_color = Color(0.55, 0.55, 0.52)
+	dead.roughness = 0.4
+	# alone sul muro: un quad additivo con sfumatura radiale, niente luci dinamiche
+	var grad := Gradient.new()
+	grad.set_color(0, Color(1, 1, 1, 1))
+	grad.set_color(1, Color(1, 1, 1, 0))
+	var gt := GradientTexture2D.new()
+	gt.gradient = grad
+	gt.fill = GradientTexture2D.FILL_RADIAL
+	gt.fill_from = Vector2(0.5, 0.5)
+	gt.fill_to = Vector2(0.5, 0.0)
+	gt.width = 64
+	gt.height = 64
+	var glow := StandardMaterial3D.new()
+	glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	glow.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glow.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	glow.albedo_texture = gt
+	glow.albedo_color = (skin["light"] as Color) * Color(1, 1, 1, 0.4 if lv == 1 else 0.55)
+	glow.cull_mode = BaseMaterial3D.CULL_DISABLED
+	glow.disable_receive_shadows = true
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.9, 0.34)
+	for k in n:
+		var o := -length * 0.5 + (k + 0.5) * length / n
+		var c := Vector3(o, y, 0) if along_x else Vector3(0, y, o)
+		c += inward * (size.z if along_x else size.x) * 0.5
+		var lsz := Vector3(0.44, 0.032, 0.035) if along_x else Vector3(0.035, 0.032, 0.44)
+		var housing := MK.box(wall, lsz, c + inward * 0.018, Color("8f9499"), 0.5)
+		housing.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var dsz := Vector3(0.42, 0.014, 0.026) if along_x else Vector3(0.026, 0.014, 0.42)
+		var on := not (lv == 1 and k % 3 == 1)
+		var diff := MK.box(wall, dsz, c + inward * 0.022 + Vector3(0, -0.018, 0), Color.WHITE)
+		diff.material_override = lit if on else dead
+		diff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if on:
+			var g := MeshInstance3D.new()
+			g.mesh = quad
+			g.material_override = glow
+			g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			g.position = c + inward * 0.004 + Vector3(0, -0.04, 0)
+			if not along_x:
+				g.rotation.y = PI * 0.5
+			wall.add_child(g)
 
 
 static func _bays(root: Node3D, out: Dictionary, lk: Dictionary) -> void:
@@ -944,7 +1054,7 @@ static func _backdrop(root: Node3D) -> void:
 	# piano di legno della scrivania
 	var desk := MeshInstance3D.new()
 	var dm := PlaneMesh.new()
-	dm.size = Vector2(90, 90)
+	dm.size = Vector2(260, 260)
 	desk.mesh = dm
 	desk.position = Vector3(0, -0.03, 0)
 	desk.material_override = _shader("""
@@ -972,6 +1082,34 @@ void fragment() {
 }
 """)
 	root.add_child(desk)
+	# la stanza intorno alla scrivania, lontana e velata dalla nebbia: niente vuoto nero sopra i muri
+	var room := MeshInstance3D.new()
+	var bx := BoxMesh.new()
+	bx.size = Vector3(150, 60, 150)
+	bx.flip_faces = true
+	room.mesh = bx
+	room.position = Vector3(0, 28, 0)
+	room.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	room.material_override = _shader("""
+shader_type spatial;
+render_mode cull_disabled;
+varying vec3 wp;
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vn(vec2 p) {
+	vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y);
+}
+void fragment() {
+	// intonaco caldo, più scuro in alto, con una leggera macchia di luce
+	float u = abs(wp.x) > 74.0 ? wp.z : wp.x;
+	vec3 c = vec3(0.3, 0.27, 0.23) * (0.88 + 0.12 * vn(vec2(u, wp.y) * 0.15));
+	c *= mix(1.0, 0.45, smoothstep(2.0, 45.0, wp.y));
+	ALBEDO = c;
+	ROUGHNESS = 0.95;
+}
+""")
+	root.add_child(room)
 	# tappetino da taglio verde con la griglia (1 quadretto = 1 cm in scala mini 4WD)
 	var mat := MeshInstance3D.new()
 	var mm := PlaneMesh.new()

@@ -158,6 +158,8 @@ const TRACKS := [
 ]
 
 ## Ambientazioni: colori di terreno e cielo, luce, tipo di alberi.
+## "ground" serve a mappe e menu; nella vista 3D il terreno usa "terrain" (erba/sabbia/neve, chiazze secche)
+## e "verge" (terra battuta o ghiaino lungo la pista), colori presi dal vero e poco saturi.
 const THEMES := {
 	"prato": {
 		"ground": [Color("306626"), Color("38732b")], "sky_top": Color("4a8fe0"), "sky_hor": Color("cfe4f7"),
@@ -165,6 +167,7 @@ const THEMES := {
 		"fog": Color("cfe4f7"), "tree": "round", "leaf": [Color("3f7f34"), Color("5c9a3c")],
 		"hill": [Color("4d7f3b"), Color("6c9a4b")], "mount": [Color("8ea3b8"), Color("a9bccd")],
 		"bush": [Color("2f6b2a"), Color("4f8f3a")], "clouds": 0.92, "lamps": false, "pit": Color("2f5e2f"),
+		"terrain": [Color("4d6a30"), Color("627a38"), Color("8a8352")], "verge": Color("7a6c58"),
 	},
 	"deserto": {
 		"ground": [Color("c99a5b"), Color("d1a466")], "sky_top": Color("3f86d6"), "sky_hor": Color("f3dcb5"),
@@ -172,6 +175,7 @@ const THEMES := {
 		"fog": Color("f0d9b0"), "tree": "cactus", "leaf": [Color("4f8a3c"), Color("6aa04a")],
 		"hill": [Color("b5653a"), Color("cf8450")], "mount": [Color("a8603c"), Color("c27a52")],
 		"bush": [Color("8c7a4a"), Color("a89058")], "clouds": 0.5, "lamps": false, "pit": Color("8a6a3e"),
+		"terrain": [Color("b08d60"), Color("c2a072"), Color("9e7d55")], "verge": Color("8f7454"),
 	},
 	"neve": {
 		"ground": [Color("e9eef4"), Color("f4f7fa")], "sky_top": Color("7fa6cf"), "sky_hor": Color("e6eef6"),
@@ -179,6 +183,7 @@ const THEMES := {
 		"fog": Color("e6eef6"), "tree": "pine", "leaf": [Color("234d34"), Color("2f6043")],
 		"hill": [Color("f2f5f9"), Color("dfe7ef")], "mount": [Color("c9d6e4"), Color("eef3f8")],
 		"bush": [Color("2a5a3c"), Color("3b6e4c")], "clouds": 0.95, "lamps": false, "pit": Color("b9c7d6"),
+		"terrain": [Color("e4e9ee"), Color("f0f3f6"), Color("cfd6de")], "verge": Color("8d939a"),
 	},
 	"notte": {
 		"ground": [Color("1d2a1f"), Color("223024")], "sky_top": Color("070b1d"), "sky_hor": Color("27315a"),
@@ -186,6 +191,7 @@ const THEMES := {
 		"fog": Color("1a2142"), "tree": "city", "leaf": [Color("1f3b2a"), Color("29503a")],
 		"hill": [Color("1b2338"), Color("232d46")], "mount": [Color("141a2c"), Color("1c2440")],
 		"bush": [Color("1d3626"), Color("27462f")], "clouds": 0.0, "lamps": true, "pit": Color("101814"),
+		"terrain": [Color("1e281c"), Color("263222"), Color("2c3026")], "verge": Color("2a2b2d"),
 	},
 	"spiaggia": {
 		"ground": [Color("eedcb4"), Color("f2e2be")], "sky_top": Color("5a4f9e"), "sky_hor": Color("ffc08a"),
@@ -193,6 +199,7 @@ const THEMES := {
 		"fog": Color("ffbf86"), "tree": "palm", "leaf": [Color("3f8a3a"), Color("5aa045")],
 		"hill": [Color("d9b77e"), Color("c9a46a")], "mount": [Color("7a5f8f"), Color("9a7aa8")],
 		"bush": [Color("6f8f45"), Color("88a552")], "clouds": 0.8, "lamps": false, "pit": Color("caa66c"),
+		"terrain": [Color("d6c39c"), Color("e2d2ae"), Color("c9b48a")], "verge": Color("b29b76"),
 		"sea": true,
 	},
 }
