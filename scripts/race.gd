@@ -12,7 +12,7 @@ const Mechanic = preload("res://scripts/mechanic.gd")
 const MechBuddy = preload("res://scripts/mech_buddy.gd")
 const Modes = preload("res://scripts/modes.gd")
 const Sfx = preload("res://scripts/sfx.gd")
-const BOT_BONUS := 10.0   # punti in più alle statistiche degli avversari
+const BOT_BONUS := 10.0   # punti in più alle statistiche degli avversari (Torneo senza grado)
 const Hud = preload("res://scripts/race_hud.gd")
 const UI = preload("res://scripts/ui_kit.gd")
 const Overlay = preload("res://scripts/tutorial_overlay.gd")
@@ -60,7 +60,6 @@ var msg_label: Label
 var minimap: Hud.Minimap
 var btn_boost: Hud.HudButton
 var btn_brake: Hud.HudButton
-var btn_cheer: Hud.HudButton
 var btn_special: Hud.HudButton
 var sign_label: Label
 var weather_label: Label
@@ -127,6 +126,9 @@ func _ready() -> void:
 		_start_tutorial()
 
 
+var _player_stats := {}
+
+
 func _spawn_cars() -> void:
 	var grid := [[1, 0.0, 0], [0, 0.0, 0], [2, 0.0, 0], [1, -9.0, -1]]
 	var entries := [{"player": true}]
@@ -153,10 +155,11 @@ func _spawn_cars() -> void:
 			c.personality = "tecnico"
 			player = c
 			top_kmh = float(info["v_top"]) * 3.6
+			_player_stats = info["stats"]
 		else:
 			b = {"mounts": e["mounts"], "wires": []}
 			info = BL.compute(b, bot_circuit)
-			info = _stronger(info)
+			info = _stronger(info, k - 1)
 			c.car_name = e["name"]
 			var opp: Array = Game.mode_data.get("opponents", []) if Game.mode == "ranked" else []
 			if k - 1 < opp.size():
@@ -205,8 +208,6 @@ func _physics_process(delta: float) -> void:
 			player.request_lane(-1)
 		if Input.is_action_just_pressed("lane_right"):
 			player.request_lane(1)
-		if Input.is_action_just_pressed("cheer"):
-			_do_cheer()
 		if Input.is_action_just_pressed("special"):
 			_do_special()
 	for c in cars:
@@ -275,13 +276,13 @@ func _input(event: InputEvent) -> void:
 
 
 func _on_button(p: Vector2) -> bool:
-	for b in [btn_boost, btn_brake, btn_cheer, btn_special]:
+	for b in [btn_boost, btn_brake, btn_special]:
 		if Rect2(b.position - b.size * 0.5, b.size).grow(12).has_point(p):
 			return true
 	return (hud.get_node("QuitButton") as Control).get_global_rect().grow(8).has_point(p)
 
 
-## Scritta che salta fuori e sparisce (tifo, mossa, scorrimento del dito).
+## Scritta che salta fuori e sparisce (mossa, scorrimento del dito).
 func _pop(text: String, at: Vector2, col: Color, big := 1.0) -> void:
 	var l := Label.new()
 	l.text = text
@@ -375,7 +376,6 @@ func _update_view(_delta: float) -> void:
 	btn_special.text = Game.STYLES[player.style]["short"] if full else "%d%%" % int(player.gauge * 100.0)
 	btn_special.off = not full
 	btn_special.ready_glow = full and player.state == RaceCar.State.RUN
-	btn_cheer.off = full
 	btn_boost.off = player.battery <= 0.02
 	_update_pops(_delta)
 	minimap.refresh()
@@ -456,17 +456,6 @@ func _sign_text() -> String:
 	return ""
 
 
-func _do_cheer() -> void:
-	if player.cheer():
-		_pop(["VAI!", "FORZA!", "DAI DAI!", "SEI GRANDE!", "TUTTA!"][player.cheer_count % 5], btn_cheer.position + Vector2(0, -80), Color("8fd3ff"))
-		if sfx:
-			sfx.play("blip", 0.9 + player.gauge * 0.8)
-		if player.gauge >= 1.0:
-			_show_msg("MOSSA CARICA!\nPremi " + Game.STYLES[player.style]["special"], 1.4)
-			if sfx:
-				sfx.play("cheer")
-
-
 func _do_special() -> void:
 	if player.use_special():
 		_show_msg(Game.STYLES[player.style]["special"] + "!\n" + Game.STYLES[player.style]["move"], 1.8)
@@ -474,7 +463,7 @@ func _do_special() -> void:
 		if sfx:
 			sfx.play("cheer", 1.2)
 	elif player.state == RaceCar.State.RUN:
-		_show_msg("La mossa non è ancora carica:\ntocca CARICA tante volte", 1.4)
+		_show_msg("La mossa non è ancora carica:\nsi riempie da sola mentre corri", 1.4)
 		if sfx:
 			sfx.play("bad")
 
@@ -622,7 +611,6 @@ func _build_hud() -> void:
 
 	btn_brake = _hud_button("FRENO", "freno", "brake", 150, Color("ff4a3d"))
 	btn_boost = _hud_button("TURBO", "turbo", "boost", 160, Color("2fd36b"))
-	btn_cheer = _hud_button("CARICA", "carica", "cheer", 112, Color("3aa0ff"))
 	btn_special = _hud_button("", player.style, "special", 122, player.special_color())
 	weather_label = _label(17)
 	var w: Dictionary = track_def.get("weather", {})
@@ -671,7 +659,6 @@ func _layout_hud() -> void:
 	minimap.position = Vector2(vs.x - minimap.size.x - 14, 12)
 	hud.get_node("QuitButton").position = Vector2(14, 162)
 	btn_brake.position = Vector2(104, vs.y - 100)
-	btn_cheer.position = Vector2(250, vs.y - 78)
 	btn_boost.position = Vector2(vs.x - 108, vs.y - 104)
 	btn_special.position = Vector2(vs.x - 264, vs.y - 82)
 	weather_label.position = Vector2(14, 224)
@@ -773,7 +760,7 @@ func _show_results(rank: Array, reward: int) -> void:
 	await get_tree().process_frame
 	var vs := get_viewport().get_visible_rect().size
 	panel.position = (vs - panel.size) * 0.5
-	for b in [btn_boost, btn_brake, btn_cheer, btn_special]:
+	for b in [btn_boost, btn_brake, btn_special]:
 		b.visible = false
 
 
@@ -846,12 +833,34 @@ func _update_sound() -> void:
 	_snd_state = player.state
 
 
-## Gli avversari sono un po' più forti dei loro pezzi: qualche punto in più di velocità, spunto, tenuta e stabilità.
-func _stronger(info: Dictionary) -> Dictionary:
+## Avversari su misura: le loro statistiche si avvicinano a quelle della tua macchina
+## (tengono un po' del loro carattere), poi ricevono un margine che cresce col tuo livello,
+## col capitolo della Storia o col grado del Torneo. Uno dei tre è un po' più debole e uno un po' più forte.
+func _stronger(info: Dictionary, bot_i: int) -> Dictionary:
 	var out := info.duplicate(true)
 	var st: Dictionary = out["stats"]
+	var lv := Game.level_num()
+	var edge := 0.0
+	var follow := 0.75          # quanto copiano la tua macchina (0 = pezzi loro, 1 = uguali alla tua)
+	match Game.mode:
+		"tutorial":
+			edge = float(Game.mode_data.get("bot_bonus", -18.0))
+			follow = 0.9
+		"ranked":
+			edge = float(Game.mode_data.get("bot_bonus", BOT_BONUS)) - 4.0
+		"story":
+			edge = -7.0 + 3.0 * int(Game.mode_data.get("chapter", 0))
+		_:
+			edge = -3.0
+	if Game.mode != "tutorial":
+		edge += clampf((lv - 1) * 0.6, 0.0, 9.0)
+	edge += [-4.0, 0.0, 3.0][clampi(bot_i, 0, 2)]
 	for k in ["top", "accel", "grip", "stab", "react", "brake"]:
-		st[k] = minf(100.0, float(st.get(k, 50.0)) + float(Game.mode_data.get("bot_bonus", BOT_BONUS)))
+		var mine := float(_player_stats.get(k, st.get(k, 50.0)))
+		var theirs := float(st.get(k, 50.0))
+		st[k] = clampf(lerpf(theirs, mine, follow) + edge, 5.0, 100.0)
+	# la batteria non deve lasciarli a piedi: almeno quanto la tua
+	st["autonomy"] = maxf(float(st.get("autonomy", 50.0)), float(_player_stats.get("autonomy", 50.0)))
 	return out
 
 
@@ -912,15 +921,14 @@ func _start_tutorial() -> void:
 		var vs := get_viewport().get_visible_rect().size
 		return Rect2(vs.x * 0.3, vs.y * 0.36, vs.x * 0.4, vs.y * 0.3)
 	ov.run([
-		{"text": "Benvenuto sulla pista di prova! Qui nessuno ti giudica: proviamo insieme i comandi, poi si corre per davvero. Sono solo 2 giri.", "mood": "happy", "count": "1/9"},
-		{"text": "[b]TURBO[/b]: tienilo premuto per accelerare. Se lo lasci, la macchina rallenta fino alla velocità di crociera. (Tastiera: D o freccia destra)", "mood": "point", "hole": btn.call(btn_boost), "count": "2/9"},
-		{"text": "[b]FRENO[/b]: rallenta prima delle curve strette, dei ponti e dei giri della morte. Se arrivi troppo forte voli fuori pista! (A o freccia sinistra)", "mood": "warn", "hole": btn.call(btn_brake), "count": "3/9"},
-		{"text": "[b]Cambio corsia[/b]: fai scorrere il dito a destra o a sinistra nelle zone di cambio e nei varchi del muro, quelli a strisce verdi e bianche. (Q ed E)", "mood": "point", "hole": mid, "count": "4/9"},
-		{"text": "[b]CARICA[/b]: è il tifo per la tua macchina. Ogni volta che lo premi si riempie la mossa speciale. (Spazio)", "mood": "happy", "hole": btn.call(btn_cheer), "count": "5/9"},
-		{"text": "La [b]mossa speciale[/b] dipende dallo stile della tua macchina: quando il pulsante si accende è carica. Usala nel momento giusto! (Invio)", "mood": "point", "hole": btn.call(btn_special), "count": "6/9"},
-		{"text": "Il cruscotto: la velocità in km/h, il turbo e la batteria. Se la batteria finisce, la macchina si ferma!", "mood": "think", "hole": ctl.call(dash), "count": "7/9"},
-		{"text": "Qui vedi il giro e la tua posizione. A destra la mappa: avversari, bivi e smistatori.", "mood": "point", "hole": ctl.call(lap_box), "count": "8/9"},
-		{"text": "Tutto chiaro? Al via tieni premuto TURBO e frena prima delle curve. Forza, {name}!", "mood": "happy", "button": "VIA! ►", "count": "9/9"},
+		{"text": "Benvenuto sulla pista di prova! Qui nessuno ti giudica: proviamo insieme i comandi, poi si corre per davvero. Sono solo 2 giri.", "mood": "happy", "count": "1/8"},
+		{"text": "[b]TURBO[/b]: tienilo premuto per accelerare. Se lo lasci, la macchina rallenta fino alla velocità di crociera. (Tastiera: D o freccia destra)", "mood": "point", "hole": btn.call(btn_boost), "count": "2/8"},
+		{"text": "[b]FRENO[/b]: rallenta prima delle curve strette, dei ponti e dei giri della morte. Se arrivi troppo forte voli fuori pista! (A o freccia sinistra)", "mood": "warn", "hole": btn.call(btn_brake), "count": "3/8"},
+		{"text": "[b]Cambio corsia[/b]: fai scorrere il dito a destra o a sinistra nelle zone di cambio e nei varchi del muro, quelli a strisce verdi e bianche. (Q ed E)", "mood": "point", "hole": mid, "count": "4/8"},
+		{"text": "La [b]mossa speciale[/b] dipende dallo stile della tua macchina: si carica da sola mentre corri e quando il pulsante si accende è pronta. Usala nel momento giusto! (Invio)", "mood": "point", "hole": btn.call(btn_special), "count": "5/8"},
+		{"text": "Il cruscotto: la velocità in km/h, il turbo e la batteria. Se la batteria finisce, la macchina si ferma!", "mood": "think", "hole": ctl.call(dash), "count": "6/8"},
+		{"text": "Qui vedi il giro e la tua posizione. A destra la mappa: avversari, bivi e smistatori.", "mood": "point", "hole": ctl.call(lap_box), "count": "7/8"},
+		{"text": "Tutto chiaro? Al via tieni premuto TURBO e frena prima delle curve. Forza, {name}!", "mood": "happy", "button": "VIA! ►", "count": "8/8"},
 	])
 	ov.finished.connect(func():
 		tut_hold = false

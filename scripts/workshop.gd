@@ -726,7 +726,7 @@ func _go_race() -> void:
 			Game.go("res://scenes/race.tscn")
 			return
 		Game.save_game()
-		Game.go("res://scenes/track_select.tscn")
+		Game.go(Game.race_scene())
 		return
 	var s := "La macchina non è ancora pronta. "
 	if not r["missing"].is_empty():

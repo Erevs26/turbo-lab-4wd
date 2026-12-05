@@ -111,9 +111,10 @@ static func home_button(d := 56.0, save_first := false) -> IconButton:
 	return b
 
 
-## Pulsante tondo con un'icona disegnata: "gear", "left", "right", "home".
+## Pulsante tondo con un'icona disegnata: "gear", "left", "right", "home", "news" (megafono).
 class IconButton extends Button:
 	var kind := "gear"
+	var badge := false        # pallino rosso (c'è qualcosa di nuovo)
 	var hot := 0.0
 	var tint := Color("1c2733")
 	var spin := 0.0
@@ -129,7 +130,7 @@ class IconButton extends Button:
 	func _process(delta: float) -> void:
 		var to := 1.0 if is_hovered() else 0.0
 		hot = move_toward(hot, to, delta * 6.0)
-		if kind == "gear" or kind == "home":
+		if kind == "gear" or kind == "home" or kind == "news":
 			spin += delta * (hot * 2.0 if kind == "gear" else 1.0)
 		queue_redraw()
 
@@ -161,6 +162,22 @@ class IconButton extends Button:
 				var p := PackedVector2Array([c + Vector2(-0.18 * s, -0.42) * r, c + Vector2(0.3 * s, 0.0) * r,
 					c + Vector2(-0.18 * s, 0.42) * r])
 				draw_polyline(p, w, r * 0.2, true)
+			"news":
+				# megafono: campana, impugnatura e onde che escono (più vivaci con le novità)
+				var wig := sin(spin * 7.0) * 0.06 * (1.0 if badge else hot)
+				var o := c + Vector2(-0.08, 0.02) * r
+				var ax := Vector2.from_angle(-0.32 + wig)
+				var up := ax.orthogonal()
+				var bell := PackedVector2Array([o - ax * r * 0.42 + up * r * 0.13, o + ax * r * 0.28 + up * r * 0.4,
+					o + ax * r * 0.28 - up * r * 0.4, o - ax * r * 0.42 - up * r * 0.13])
+				draw_colored_polygon(bell, w)
+				draw_line(o - ax * r * 0.42, o - ax * r * 0.58, w, r * 0.26, true)
+				draw_line(o - ax * r * 0.18 - up * r * 0.12, o - ax * r * 0.26 - up * r * 0.42, w, r * 0.13, true)
+				for i in 2:
+					var ph := fmod(spin * 0.9 + i * 0.5, 1.0)
+					var rr := r * (0.36 + ph * 0.3)
+					var al := (0.9 if badge or hot > 0.1 else 0.55) * (1.0 - ph)
+					draw_arc(o + ax * r * 0.2, rr, ax.angle() - 0.55, ax.angle() + 0.55, 12, Color(1, 1, 1, al), r * 0.08, true)
 			"home":
 				# casetta: tetto a punta, muri, porta; sul passaggio del mouse il camino fuma
 				var bob := sin(spin * 3.0) * hot * r * 0.04
@@ -177,3 +194,7 @@ class IconButton extends Button:
 					var ph := fmod(spin * 0.8 + i / 3.0, 1.0)
 					var sp := o + Vector2(0.31 + ph * 0.12, -0.6 - ph * 0.42) * r
 					draw_circle(sp, r * (0.05 + ph * 0.07), Color(1, 1, 1, hot * 0.6 * (1.0 - ph)))
+		if badge:
+			var bc := c + Vector2(r * 0.72, -r * 0.72)
+			draw_circle(bc, r * 0.26 + sin(spin * 5.0) * 1.0, Color("e53935"))
+			draw_arc(bc, r * 0.26, 0, TAU, 20, Color.WHITE, 2.0, true)

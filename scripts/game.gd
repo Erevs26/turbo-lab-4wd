@@ -70,6 +70,7 @@ var ach_claimed: Array = []  # obiettivi già riscossi
 var owned: Array = []        # oggetti comprati al negozio
 var garage := {}             # officina: livelli, lavori, boost, ricambi, arredi, skin (garage_data.gd)
 var track_skin := ""         # skin delle piste in uso ("" = originale)
+var news_seen := ""          # ultima versione di cui si sono lette le novità (megafono del menu)
 var mode := "free"           # "free" amichevole, "story", "ranked" torneo a gradi
 var mode_data := {}          # stato della modalità (capitolo, gare del torneo, punti)
 var active_slot := 0
@@ -102,6 +103,8 @@ var body_colors: Array[Color] = [
 ]
 var _theme: Theme
 var _light_theme: Theme
+
+const DragScroll = preload("res://scripts/drag_scroll.gd")
 
 
 func _ready() -> void:
@@ -171,6 +174,11 @@ func _tune_tree(n: Node) -> void:
 ## Ogni viewport, luce e ambiente che entra in scena prende le impostazioni grafiche:
 ## così le schermate non devono saperne niente.
 func _on_node_added(n: Node) -> void:
+	if n is ScrollContainer and not n.has_meta("drag_scroll"):
+		# tutte le liste scorrono col dito, anche sopra i pulsanti
+		n.set_meta("drag_scroll", true)
+		n.add_child(DragScroll.new(), false, Node.INTERNAL_MODE_BACK)
+		return
 	if n is SubViewport or n is Light3D or n is WorldEnvironment:
 		# rimandato: le schermate impostano le proprietà anche dopo add_child
 		_tune.call_deferred(n)
@@ -329,6 +337,7 @@ func load_game() -> void:
 		active_slot = 0
 		_load_active()
 	track_skin = str(data.get("track_skin", ""))
+	news_seen = str(data.get("news_seen", ""))
 	track_choice = str(data.get("track", "random"))
 	music_on = bool(data.get("music", true))
 	sfx_on = bool(data.get("sfx", true))
@@ -389,7 +398,7 @@ func save_game() -> void:
 		"name": player_name, "avatar": avatar, "xp": xp, "tier": tier, "trophies": trophies,
 		"season": season, "season_races": season_races, "cups": cups, "season_log": season_log, "best_times": best_times,
 		"stats": stats, "daily": daily, "weekly": weekly, "ach_claimed": ach_claimed,
-		"owned": owned, "track_skin": track_skin, "garage": garage,
+		"owned": owned, "track_skin": track_skin, "garage": garage, "news_seen": news_seen,
 	}))
 
 
@@ -477,6 +486,20 @@ func record_times(track: String, race_t: float, lap_t: float) -> Array:
 	return out
 
 
+## Dove porta "vai in gara" da garage e officina: si torna alla modalità da cui si veniva
+## (Storia o Torneo, che hanno i loro sblocchi); le amichevoli solo se sono già aperte.
+func race_scene() -> String:
+	match mode:
+		"story":
+			return "res://scenes/story.tscn"
+		"ranked", "cup":
+			if level_num() >= Profile.LV_TOURNEY:
+				return "res://scenes/cup.tscn"
+	if level_num() < Profile.LV_FRIENDLY:
+		return "res://scenes/story.tscn"
+	return "res://scenes/track_select.tscn"
+
+
 func car_ready() -> bool:
 	return BL.ready_info(build)["ready"]
 
@@ -488,7 +511,6 @@ func _setup_input() -> void:
 	_add_action("brake", [KEY_LEFT, KEY_A])
 	_add_action("lane_left", [KEY_UP, KEY_Q])
 	_add_action("lane_right", [KEY_DOWN, KEY_E])
-	_add_action("cheer", [KEY_SPACE])
 	_add_action("special", [KEY_ENTER, KEY_W])
 
 
