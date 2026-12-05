@@ -215,7 +215,9 @@ static func get_track(id: String) -> Dictionary:
 static func theme_of(track_def: Dictionary) -> Dictionary:
 	var th: Dictionary = THEMES.get(track_def.get("theme", "prato"), THEMES["prato"])
 	# skin delle piste comprata al negozio: cambia cielo, luce e nebbia
-	var skin: String = Game.track_skin
+	# (Game si cerca a mano: nei test automatici senza scena non esiste)
+	var game: Node = (Engine.get_main_loop() as SceneTree).root.get_node_or_null("Game") if Engine.get_main_loop() is SceneTree else null
+	var skin: String = str(game.get("track_skin")) if game != null and game.get("track_skin") != null else ""
 	if skin != "":
 		var Shop = load("res://scripts/shop_items.gd")
 		if Shop.SKINS.has(skin):
@@ -231,7 +233,8 @@ static func unlocked(id: String) -> bool:
 	var STORY: Array = load("res://scripts/modes.gd").STORY
 	for i in STORY.size():
 		if STORY[i]["track"] == id:
-			return i <= Game.story_done
+			var game: Node = (Engine.get_main_loop() as SceneTree).root.get_node_or_null("Game")
+			return game == null or i <= int(game.get("story_done"))
 	return true
 
 
