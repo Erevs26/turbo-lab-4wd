@@ -13,6 +13,7 @@ const Look = preload("res://scripts/look.gd")
 const CarFx = preload("res://scripts/car_fx.gd")
 const EnvLook = preload("res://scripts/env_look.gd")
 const SK = preload("res://scripts/scenery_kit.gd")
+const TerrainLand = preload("res://scripts/terrain_land.gd")
 
 const S := 0.03            # unità 3D per pixel della pista 2D (corsia 38 px = 114 mm)
 const WALL_H := 0.4
@@ -37,6 +38,7 @@ var car_size := {}           # macchina -> Vector2(mezza larghezza, mezza lunghe
 var aura := {}
 var steer := {}              # macchina -> [corsia della volta prima, sterzata disegnata]
 var _shake := 0.0
+var land: TerrainLand = null   # paesaggio Terrain3D (piste con "t3d" nel tema)
 var ext := Vector2(35, 30)   # mezza larghezza e mezza altezza della pista (unita 3D)
 
 
@@ -733,6 +735,7 @@ func _scenery() -> void:
 	grass.position = Vector3(c.x, -0.04, c.y)
 	grass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(grass)
+	_land_build(c, sm)
 	if th.get("sea", false):
 		_sea(c, size)
 	# alberi (o palazzi) intorno, lontano dalla pista
@@ -743,7 +746,7 @@ func _scenery() -> void:
 	var tries := 0
 	var area_k := clampf((size.x * size.y) / 9000.0, 1.0, 4.0)
 	var want := int((45 if city else 70) * area_k)
-	var clear := 7.0 if city else 4.0
+	var clear := 7.0 if city else (5.5 if land != null else 4.0)
 	var spread := 0.6 if city else 0.45
 	while spots.size() < want and tries < 6000:
 		tries += 1
@@ -756,7 +759,13 @@ func _scenery() -> void:
 				if city and Vector2(q.x, q.z).distance_to(p) < 5.5:
 					ok = false
 					break
-		if ok:
+		if ok and land != null:
+			var gy := land.height_at(p)
+			var cfg: Dictionary = th["t3d"]
+			if gy < land.water + 0.4 or (float(cfg.get("snow", 0.0)) > 0.0 and gy > float(cfg["snow"]) - 4.0) or gy > float(cfg.get("h", 40.0)) * 0.8:
+				continue
+			spots.append(Vector3(p.x, gy, p.y))
+		elif ok:
 			spots.append(Vector3(p.x, 0, p.y))
 	_trees(spots, rng)
 	# gazebo colorati vicino al traguardo
@@ -790,6 +799,8 @@ uniform vec3 col_rock = vec3(0.3, 0.28, 0.25);
 uniform sampler2D mask : filter_linear, repeat_disable, hint_default_black;
 uniform sampler2D mask2 : filter_linear, repeat_disable, hint_default_black;
 uniform vec4 mask_rect = vec4(0.0, 0.0, 0.0, 0.0);
+uniform sampler2D clip : filter_linear, repeat_disable, hint_default_white;
+uniform vec4 clip_rect = vec4(0.0, 0.0, 0.0, 0.0);
 varying vec3 wp;
 varying vec3 wn;
 void vertex() {
@@ -809,6 +820,11 @@ float fbm(vec2 p) {
 }
 void fragment() {
 	vec2 p = wp.xz;
+	// paesaggio Terrain3D: il prato resta solo nella striscia in piano lungo la pista
+	if (clip_rect.z > 0.0) {
+		vec2 cu = (p - clip_rect.xy) / clip_rect.zw;
+		if (cu.x < 0.0 || cu.x > 1.0 || cu.y < 0.0 || cu.y > 1.0 || texture(clip, cu).r < 0.5) { discard; }
+	}
 	float dist = length(VERTEX);
 	float near = 1.0 - smoothstep(12.0, 45.0, dist);
 	float big = fbm(p * 0.035);
@@ -1241,7 +1257,8 @@ func _venue(center: Vector2) -> void:
 	_flags(edge_u)
 	_tire_stacks(edge_u)
 	_bushes(center, rng)
-	_hills(center, rng)
+	if land == null:
+		_hills(center, rng)
 	_clouds(center, rng)
 	if th.get("lamps", false):
 		_lamps(edge_u)
@@ -1570,7 +1587,10 @@ func _bushes(center: Vector2, rng: RandomNumberGenerator) -> void:
 		if not _free(p, 3.2):
 			continue
 		var s := rng.randf_range(0.4, 0.9)
-		xfs.append(Transform3D(Basis().scaled(Vector3(s, s * 0.7, s)), Vector3(p.x, s * 0.25, p.y)))
+		var gy := land.height_at(p) if land != null else 0.0
+		if land != null and gy < land.water + 0.3:
+			continue
+		xfs.append(Transform3D(Basis().scaled(Vector3(s, s * 0.7, s)), Vector3(p.x, maxf(gy, 0.0) + s * 0.25, p.y)))
 	var sph := SphereMesh.new()
 	sph.radius = 0.6
 	sph.height = 1.0
@@ -1626,6 +1646,142 @@ func _hills(center: Vector2, rng: RandomNumberGenerator) -> void:
 		var s := rng.randf_range(40, 70)
 		mt.multimesh.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(s, s * 0.7, s)), Vector3(p.x, s * 0.3, p.y)))
 		mt.multimesh.set_instance_color(i, EnvLook.mute((th["mount"][0] as Color).lerp(th["mount"][1], rng.randf()), 0.7, 0.9))
+
+
+## Paesaggio vero (Terrain3D) per i temi con "t3d": montagne, pareti di canyon o vulcano intorno,
+## il prato resta solo nella striscia in piano lungo la pista; laghi o lava nelle conche.
+func _land_build(c: Vector2, grass_mat: ShaderMaterial) -> void:
+	if not th.has("t3d") or not TerrainLand.available():
+		return
+	var pts := PackedVector2Array()
+	for k in range(0, track.n, 2):
+		pts.append(track.center[k] * S)
+	var cfg: Dictionary = th["t3d"]
+	var l := TerrainLand.new()
+	if not l.build(self, pts, c, ext, cfg):
+		return
+	land = l
+	var cm := l.clip_mask(float(cfg.get("near", 16.0)) * 0.8)
+	grass_mat.set_shader_parameter("clip", cm[0])
+	grass_mat.set_shader_parameter("clip_rect", cm[1])
+	# sotto tutto, oltre il bordo della mappa: un fondo dello stesso colore delle pareti
+	var back := MeshInstance3D.new()
+	var bp := PlaneMesh.new()
+	bp.size = Vector2(1600, 1600)
+	back.mesh = bp
+	var bm := StandardMaterial3D.new()
+	bm.albedo_color = (cfg.get("slope", Color("6e655c")) as Color).darkened(0.2)
+	bm.roughness = 1.0
+	back.material_override = bm
+	back.position = Vector3(c.x, -4.0, c.y)
+	back.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(back)
+	if l.water > -50.0:
+		var mc := Vector2(l.ox + l.nx * TerrainLand.CELL * 0.5, l.oz + l.nz * TerrainLand.CELL * 0.5)
+		_basin(mc, str(cfg.get("basin", "lake")), l.water, Vector2(l.nx, l.nz) * TerrainLand.CELL - Vector2(6, 6))
+	if l.crater.w > 0.0:
+		# lava che ribolle nel cratere del vulcano, visibile da lontano
+		var cr := MeshInstance3D.new()
+		var cy := CylinderMesh.new()
+		cy.top_radius = l.crater.w
+		cy.bottom_radius = l.crater.w * 0.7
+		cy.height = 1.0
+		cr.mesh = cy
+		var lm := StandardMaterial3D.new()
+		lm.albedo_color = Color(1.0, 0.4, 0.08)
+		lm.emission_enabled = true
+		lm.emission = Color(1.0, 0.45, 0.1)
+		lm.emission_energy_multiplier = 3.0
+		lm.disable_fog = true
+		cr.material_override = lm
+		cr.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var floor_y := l.height_at(Vector2(l.crater.x, l.crater.z))
+		var rim_y := l.height_at(Vector2(l.crater.x + l.crater.w * 1.15, l.crater.z))
+		cr.position = Vector3(l.crater.x, lerpf(floor_y, rim_y, 0.55), l.crater.z)
+		add_child(cr)
+		# bagliore sopra il cratere (si vede dalla pista anche se la lava è dentro)
+		var glow := MeshInstance3D.new()
+		var qm := QuadMesh.new()
+		qm.size = Vector2(l.crater.w * 5.0, l.crater.w * 3.5)
+		glow.mesh = qm
+		var gs := ShaderMaterial.new()
+		var gsh := Shader.new()
+		gsh.code = """
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, fog_disabled;
+void vertex() {
+	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(INV_VIEW_MATRIX[0], INV_VIEW_MATRIX[1], INV_VIEW_MATRIX[2], MODEL_MATRIX[3]);
+}
+void fragment() {
+	vec2 q = (UV - vec2(0.5, 0.75)) * vec2(1.0, 1.4);
+	float g = exp(-dot(q, q) * 9.0) * (0.85 + 0.15 * sin(TIME * 2.3));
+	g *= smoothstep(0.5, 0.25, abs(UV.x - 0.5)) * smoothstep(0.0, 0.25, UV.y) * smoothstep(1.0, 0.85, UV.y);
+	ALBEDO = vec3(1.0, 0.42, 0.12) * g * 1.3;
+}
+"""
+		gs.shader = gsh
+		glow.material_override = gs
+		glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		glow.position = Vector3(l.crater.x, rim_y + l.crater.w * 0.9, l.crater.z)
+		add_child(glow)
+
+
+## Specchio d'acqua (lago) o lava che scorre e brilla, alla quota delle conche.
+func _basin(c: Vector2, kind: String, y: float, w: Vector2) -> void:
+	var mi := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = w   # solo dentro la mappa del paesaggio, mai oltre il bordo
+	mi.mesh = pm
+	var sm := ShaderMaterial.new()
+	var sh := Shader.new()
+	if kind == "lava":
+		sh.code = """
+shader_type spatial;
+render_mode unshaded, fog_disabled;
+varying vec3 wp;
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+float h(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float vn(vec2 p) {
+	vec2 i = floor(p); vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y);
+}
+float fbm(vec2 p) {
+	float a = 0.5; float r = 0.0;
+	for (int i = 0; i < 4; i++) { r += a * vn(p); p = p * 2.03 + 1.7; a *= 0.5; }
+	return r;
+}
+void fragment() {
+	vec2 p = wp.xz * 0.12;
+	float n = fbm(p + vec2(TIME * 0.05, TIME * 0.03));
+	float m = fbm(p * 1.7 - vec2(TIME * 0.04, 0.0) + 9.0);
+	// croste scure che galleggiano, crepe incandescenti tra una crosta e l'altra
+	float crust = smoothstep(0.47, 0.56, n);
+	float crack = 1.0 - smoothstep(0.0, 0.035, abs(n - 0.5));
+	vec3 hot = mix(vec3(0.75, 0.13, 0.02), vec3(1.0, 0.5, 0.08), m);
+	vec3 c = mix(hot, vec3(0.09, 0.035, 0.025) + hot * 0.08, crust);
+	c += vec3(1.0, 0.6, 0.2) * crack * 0.7;
+	ALBEDO = c;
+}
+"""
+	else:
+		sh.code = """
+shader_type spatial;
+varying vec3 wp;
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+void fragment() {
+	float spark = pow(max(sin(wp.x * 1.6 + TIME * 1.7) * sin(wp.z * 1.3 - TIME * 1.2), 0.0), 14.0);
+	ALBEDO = vec3(0.07, 0.27, 0.36) + vec3(spark * 0.45);
+	ROUGHNESS = 0.08;
+	SPECULAR = 0.85;
+	METALLIC = 0.1;
+}
+"""
+	sm.shader = sh
+	mi.material_override = sm
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.position = Vector3(c.x, y, c.y)
+	add_child(mi)
 
 
 ## Nuvole e stelle sono disegnate dal cielo (env_look.gd): niente sfere bianche appese.

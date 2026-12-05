@@ -3,9 +3,16 @@ extends RefCounted
 ## Tipi: "nuovo" (aggiunto), "meglio" (migliorato), "fix" (corretto), "via" (tolto).
 ## A ogni aggiornamento: nuova voce in cima e stessa versione in export_presets.cfg.
 
-const VERSION := "0.15.0"
+const VERSION := "0.16.0"
 
 const NEWS := [
+	{"v": "0.16.0", "date": "5 dicembre 2026", "items": [
+		["nuovo", "10 MOSSE SPECIALI: Razzo, Argano, Partenza lampo, Artiglio, Ali di vetro, Fantasma, Varco sicuro, Onda d'urto, Corto circuito e Ricarica. Prima del via scegli quale portare in gara."],
+		["nuovo", "Le mosse salgono di livello, dall'1 al 5, pagando crediti: durano di più e sono più forti."],
+		["nuovo", "Effetti speciali delle mosse: fiamme del razzo, cavo dell'argano, ali di vetro, buchi neri del varco, onda e fulmini."],
+		["nuovo", "3 piste nuove in mezzo a paesaggi veri: Canyon Rosso tra pareti a gradoni, Valle Alpina con laghi e montagne innevate, Vulcano con la lava nelle conche."],
+		["meglio", "Gli avversari usano anche loro le mosse, ognuno con la sua preferita."],
+	]},
 	{"v": "0.15.0", "date": "5 dicembre 2026", "items": [
 		["nuovo", "EVENTI nel menu: gare con regole speciali. Il primo è SUPER PESO, con la macchina che può pesare fino a 500 grammi."],
 		["meglio", "Officina rifatta: categorie e pezzi con le icone, e la scheda della macchina con le barre di tutte le prestazioni. Scegliendo un pezzo vedi subito cosa guadagni (verde) e cosa perdi (rosso)."],
