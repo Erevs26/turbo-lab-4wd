@@ -37,6 +37,16 @@ jobs:
           unzip -q "Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -d tpl
           mv tpl/templates/* "$tpl_dir/"
 
+      - name: Installa il modello di build Android (serve al plugin delle notifiche)
+        run: |
+          # Come "Progetto → Installa modello di build Android" nell'editor
+          tpl_dir="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          rm -rf android/build
+          mkdir -p android/build
+          unzip -q "$tpl_dir/android_source.zip" -d android/build
+          touch android/build/.gdignore
+          echo "${GODOT_VERSION}.stable" > android/.build_version
+
       - name: Configura Android SDK e chiave di debug
         env:
           DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
