@@ -8,6 +8,7 @@ const PM = preload("res://scripts/part_models.gd")
 const MK = preload("res://scripts/mesh_kit.gd")
 const BL = preload("res://scripts/build_logic.gd")
 const Tracks = preload("res://scripts/tracks.gd")
+const SkillFx = preload("res://scripts/skill_fx.gd")
 const Look = preload("res://scripts/look.gd")
 const CarFx = preload("res://scripts/car_fx.gd")
 const EnvLook = preload("res://scripts/env_look.gd")
@@ -25,6 +26,7 @@ var track: Track
 var bank := PackedFloat32Array()
 var jump_runs: Array = []
 var car_nodes := {}
+var skill_fx: Node3D
 var cam: Camera3D
 var cam_fwd := Vector3.FORWARD
 var cam_up := Vector3.UP
@@ -61,6 +63,9 @@ func setup(p_track: Track, cars: Array, builds: Array, p_theme: Dictionary = {})
 		car_nodes[cars[k]] = holder
 		car_size[cars[k]] = _half_size(inner)
 		car_fx[cars[k]] = CarFx.attach(inner, builds[k], th.get("lamps", false), cars[k].is_player)
+	skill_fx = SkillFx.new()
+	add_child(skill_fx)
+	skill_fx.setup(cars, car_nodes)
 	cam = Camera3D.new()
 	cam.fov = 62
 	cam.near = 0.05
@@ -1104,6 +1109,7 @@ func update_view(cars: Array, player, delta: float) -> void:
 		_set_ghost(holder, c.ghost_t > 0.0)
 		_update_fx(c, holder, delta)
 		_update_aura(c, holder, delta)
+	skill_fx.update(delta)
 	# telecamera da dietro, morbida; nel giro della morte si gira con la pista
 	var anchor: Vector3
 	var f: Vector3

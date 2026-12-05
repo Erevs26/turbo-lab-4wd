@@ -52,16 +52,49 @@ static func icon(ci: CanvasItem, kind: String, c: Vector2, s: float, w := Color.
 			poly(ci, c, s, [[-0.62, 0.3], [-0.34, 0.3], [-0.22, 0.82], [-0.5, 0.82]], w)
 			for k in 2:
 				ci.draw_arc(c + Vector2(s * 0.28, 0), s * (0.42 + k * 0.28), -0.75, 0.75, 12, w, s * 0.13, true)
-		"freccia":    # fulmine
+		"razzo":      # razzo con la fiamma
+			poly(ci, c, s, [[0, -1.0], [0.3, -0.55], [0.3, 0.35], [-0.3, 0.35], [-0.3, -0.55]], w)
+			poly(ci, c, s, [[0.3, 0.05], [0.62, 0.5], [0.3, 0.42]], w)
+			poly(ci, c, s, [[-0.3, 0.05], [-0.62, 0.5], [-0.3, 0.42]], w)
+			poly(ci, c, s, [[-0.2, 0.45], [0.2, 0.45], [0, 1.0]], Color(w, 0.6))
+		"argano":     # gancio con il cavo
+			ci.draw_line(c + Vector2(-0.9, 0.7) * s, c + Vector2(0.15, -0.35) * s, w, s * 0.14, true)
+			ci.draw_arc(c + Vector2(0.35, -0.1) * s, s * 0.38, -PI * 0.9, PI * 0.55, 16, w, s * 0.18, true)
+			poly(ci, c, s, [[0.62, 0.22], [0.92, 0.0], [0.82, 0.42]], w)
+		"partenza":   # bandiera e lampo
+			ci.draw_line(c + Vector2(-0.6, 1.0) * s, c + Vector2(-0.6, -0.9) * s, w, s * 0.14, true)
+			poly(ci, c, s, [[-0.55, -0.9], [0.8, -0.6], [-0.55, -0.15]], w)
+			poly(ci, c + Vector2(s * 0.35, s * 0.45), s * 0.45, [[0.22, -1.0], [-0.62, 0.14], [-0.06, 0.14], [-0.24, 1.0], [0.62, -0.22], [0.06, -0.22]], w)
+		"fantasma":   # fantasmino
+			var pts := PackedVector2Array()
+			for k in 13:
+				var a := PI + PI * k / 12.0
+				pts.append(c + Vector2(cos(a) * 0.7, -0.15 + sin(a) * 0.7) * s)
+			pts.append(c + Vector2(0.7, 0.9) * s)
+			for k in 4:
+				pts.append(c + Vector2(0.7 - (k + 0.5) * 0.35, 0.6 + (k % 2) * 0.3) * s)
+			pts.append(c + Vector2(-0.7, 0.9) * s)
+			ci.draw_colored_polygon(pts, w)
+			ci.draw_circle(c + Vector2(-0.25, -0.2) * s, s * 0.14, Color(0, 0, 0, 0.6))
+			ci.draw_circle(c + Vector2(0.25, -0.2) * s, s * 0.14, Color(0, 0, 0, 0.6))
+		"varco":      # buco nero a spirale
+			for k in 3:
+				ci.draw_arc(c, s * (0.3 + k * 0.28), k * 1.3, k * 1.3 + PI * 1.3, 16, Color(w, 1.0 - k * 0.25), s * 0.14, true)
+			ci.draw_circle(c, s * 0.2, w)
+		"onda":       # onde che si allargano
+			ci.draw_circle(c, s * 0.2, w)
+			for k in 3:
+				ci.draw_arc(c, s * (0.4 + k * 0.25), 0, TAU, 32, Color(w, 1.0 - k * 0.28), s * 0.11, true)
+		"corto", "freccia":    # fulmine
 			poly(ci, c, s, [[0.22, -1.0], [-0.62, 0.14], [-0.06, 0.14], [-0.24, 1.0], [0.62, -0.22], [0.06, -0.22]], w)
 		"artiglio":   # tre graffi
 			for k in 3:
 				var x := -0.56 + k * 0.56
 				poly(ci, c, s, [[x + 0.2, -0.9 + absf(k - 1) * 0.2], [x + 0.24, 0.1], [x - 0.16, 0.95 - absf(k - 1) * 0.2], [x - 0.04, 0.0]], w)
-		"montagna":   # ali del falco
+		"montagna", "ali":   # ali
 			poly(ci, c, s, [[0, 0.1], [-0.35, -0.42], [-1.1, -0.6], [-0.85, -0.12], [-0.6, 0.08], [-0.5, 0.36], [-0.22, 0.4], [0, 0.85]], w)
 			poly(ci, c, s, [[0, 0.1], [0.35, -0.42], [1.1, -0.6], [0.85, -0.12], [0.6, 0.08], [0.5, 0.36], [0.22, 0.4], [0, 0.85]], w)
-		"maratona":   # pila che si ricarica
+		"maratona", "ricarica":   # pila che si ricarica
 			ci.draw_rect(Rect2(c + Vector2(-0.5, -0.72) * s, Vector2(1.0, 1.6) * s), w, false, s * 0.15)
 			ci.draw_rect(Rect2(c + Vector2(-0.2, -0.98) * s, Vector2(0.4, 0.2) * s), w)
 			poly(ci, c + Vector2(0, s * 0.08), s * 0.55, [[0.22, -1.0], [-0.62, 0.14], [-0.06, 0.14], [-0.24, 1.0], [0.62, -0.22], [0.06, -0.22]], w)

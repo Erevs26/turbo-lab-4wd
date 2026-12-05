@@ -2,7 +2,7 @@ name: Build Android
 
 on:
   push:
-    branches: [main]
+    branches: [main, "versione-*"]
   workflow_dispatch:
 
 permissions:
@@ -93,6 +93,8 @@ jobs:
           grep -q "Piste: 0 falliti" tracks-test.txt
           "$GODOT" --headless -s res://tools/test_race.gd 2>&1 | tee race-test.txt
           grep -q "Risultato gara: 0 falliti" race-test.txt
+          "$GODOT" --headless -s res://tools/test_skills.gd 2>&1 | tee skills-test.txt
+          grep -q "Risultato mosse: 0 falliti" skills-test.txt
 
       - name: Test automatico, gara completa con pilota automatico
         run: |
@@ -112,11 +114,15 @@ jobs:
           name: turbolab-android-debug
           path: build/turbolab-debug.apk
 
-      - name: Pubblica APK nella release "anteprima"
+      - name: Pubblica APK nella release "anteprima" (main) o "prova-X" (rami versione-X)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete anteprima --yes --cleanup-tag || true
-          gh release create anteprima build/turbolab-debug.apk \
-            --prerelease --title "Anteprima Android" \
-            --notes "APK di prova compilato da ${GITHUB_SHA::7}. Scaricalo dal telefono e installalo."
+          br="${GITHUB_REF_NAME}"
+          if [ "$br" = "main" ]; then
+            tag=anteprima; title="Anteprima Android"
+          else
+            tag="prova-${br#versione-}"; title="Prova ${br#versione-} (non ancora ufficiale)"
+          fi
+          gh release delete "$tag" --yes --cleanup-tag || true
+          gh release create "$tag" build/turbolab-debug.apk             --prerelease --target "$GITHUB_SHA" --title "$title"             --notes "APK di prova compilato da ${GITHUB_SHA::7} (ramo $br). Scaricalo dal telefono e installalo."

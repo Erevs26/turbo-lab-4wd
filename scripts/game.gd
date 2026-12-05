@@ -5,6 +5,10 @@ const BL = preload("res://scripts/build_logic.gd")
 const Profile = preload("res://scripts/profile.gd")
 const Challenges = preload("res://scripts/challenges.gd")
 const GD = preload("res://scripts/garage_data.gd")
+const Skills = preload("res://scripts/skills.gd")
+
+## Nome speciale per le prove: chi si registra così ha tutto sbloccato (maiuscole esatte).
+const ADMIN_NAME := "ItacaLite"
 
 const SAVE_PATH := "user://save_v2.json"
 const SLOT_COUNT := 4
@@ -71,6 +75,7 @@ var owned: Array = []        # oggetti comprati al negozio
 var garage := {}             # officina: livelli, lavori, boost, ricambi, arredi, skin (garage_data.gd)
 var track_skin := ""         # skin delle piste in uso ("" = originale)
 var news_seen := ""          # ultima versione di cui si sono lette le novità (megafono del menu)
+var skills := {"lv": {}, "sel": ["ricarica"]}   # mosse speciali: livelli e mossa scelta (skills.gd)
 var events_won: Array = []   # eventi già vinti (il premio speciale si prende una volta sola)
 var mode := "free"           # "free" amichevole, "story", "ranked" torneo a gradi
 var mode_data := {}          # stato della modalità (capitolo, gare del torneo, punti)
@@ -336,6 +341,7 @@ func load_game() -> void:
 		set(k, a if typeof(a) == TYPE_ARRAY else [])
 	var gg = data.get("garage", {})
 	garage = GD.ensure(gg if typeof(gg) == TYPE_DICTIONARY else {})
+	skills = Skills.ensure(data.get("skills", {}))
 	GD.grant_mounted(slots)
 	if not GD.slot_open(active_slot):
 		_sync_active()
@@ -358,6 +364,49 @@ func load_game() -> void:
 				gfx[k] = float(g[k]) if k == "scale" else bool(g[k])
 	if GFX_PRESETS.has(gfx_preset):
 		gfx = GFX_PRESETS[gfx_preset].duplicate()
+	if is_admin():
+		apply_admin()
+
+
+
+## Account per le prove (nome ADMIN_NAME, maiuscole esatte).
+func is_admin() -> bool:
+	return player_name == ADMIN_NAME
+
+
+## Sblocca tutto: livelli, Storia, Torneo, officina al massimo, pezzi, arredi, skin, negozio e mosse al 5.
+func apply_admin() -> void:
+	var STORY: Array = load("res://scripts/modes.gd").STORY
+	credits = maxi(credits, 999999)
+	while Profile.level_of(xp) < 30:
+		xp += Profile.need(Profile.level_of(xp))
+	tier = 8
+	story_done = maxi(story_done, STORY.size())
+	tutorial_done = true
+	tut_step = "done"
+	level = "tecnico"
+	garage = GD.ensure(garage)
+	for id in GD.ORDER:
+		garage["lv"][id] = GD.MAX_LV
+	for cat in BL.Catalog.CATEGORIES:
+		for p in BL.parts_in(str(cat["id"])):
+			if not garage["parts"].has(p["id"]):
+				garage["parts"].append(p["id"])
+	for d in GD.DECOR:
+		if not garage["decor"].has(d["id"]):
+			garage["decor"].append(d["id"])
+	for sk in GD.SKINS:
+		if not garage["skins"].has(sk):
+			garage["skins"].append(sk)
+	garage["slot3"] = true
+	garage["slot4"] = true
+	var Shop = load("res://scripts/shop_items.gd")
+	for it in Shop.ITEMS:
+		if str(it["id"]) != "" and not owned.has(it["id"]):
+			owned.append(it["id"])
+	skills = Skills.ensure(skills)
+	for id in Skills.ORDER:
+		skills["lv"][id] = Skills.MAX_LV
 
 
 func _init_slots() -> void:
@@ -406,7 +455,7 @@ func save_game() -> void:
 		"season": season, "season_races": season_races, "cups": cups, "season_log": season_log, "best_times": best_times,
 		"stats": stats, "daily": daily, "weekly": weekly, "ach_claimed": ach_claimed,
 		"owned": owned, "track_skin": track_skin, "garage": garage, "news_seen": news_seen,
-		"events_won": events_won,
+		"events_won": events_won, "skills": skills,
 	}))
 
 

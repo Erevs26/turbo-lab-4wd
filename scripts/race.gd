@@ -2,6 +2,8 @@ extends Node2D
 ## Gara: 3 giri contro 3 bot. Comandi touch multipli e tastiera.
 
 const Track = preload("res://scripts/track.gd")
+const Skills = preload("res://scripts/skills.gd")
+const SkillPicker = preload("res://scripts/skill_picker.gd")
 const RaceCar = preload("res://scripts/race_car.gd")
 const BL = preload("res://scripts/build_logic.gd")
 const Catalog = preload("res://scripts/catalog.gd")
@@ -103,6 +105,12 @@ func _ready() -> void:
 	track.make_gaps(rng, 2 + rng.randi() % 2)
 	add_child(track)
 	_spawn_cars()
+	# solo per le prove: -- --skill=ID dà a tutti quella mossa al livello 5, già carica
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--skill="):
+			for c in cars:
+				c.set_skill(a.substr(8), 5)
+				c.gauge = 1.0
 	# solo per le foto di prova: -- --start-at=campione (sposta tutte le macchine avanti)
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--start-at="):
@@ -126,6 +134,24 @@ func _ready() -> void:
 	_layout_hud()
 	if Game.mode == "tutorial" and not autoplay:
 		_start_tutorial()
+	elif not autoplay or OS.get_cmdline_user_args().has("--pick"):
+		_open_picker()
+
+
+## Prima del via si sceglie la mossa (e la si migliora con i crediti): il semaforo aspetta.
+func _open_picker() -> void:
+	tut_hold = true
+	var layer := CanvasLayer.new()
+	layer.layer = 20
+	add_child(layer)
+	var pk := SkillPicker.new()
+	layer.add_child(pk)
+	pk.tree_exited.connect(layer.queue_free)
+	pk.done.connect(func(id: String) -> void:
+		player.set_skill(id, Skills.lv(id))
+		btn_special.kind = id
+		btn_special.col = player.special_color()
+		tut_hold = false)
 
 
 var _player_stats := {}
@@ -156,6 +182,8 @@ func _spawn_cars() -> void:
 			c.is_player = true
 			c.use_brain = autoplay
 			c.personality = "tecnico"
+			info["skill"] = Skills.selected()
+			info["skill_lv"] = Skills.lv(Skills.selected())
 			player = c
 			top_kmh = float(info["v_top"]) * 3.6
 			_player_stats = info["stats"]
@@ -170,6 +198,8 @@ func _spawn_cars() -> void:
 			c.color = Color.html(e["color"])
 			c.personality = e["personality"]
 			c.use_brain = true
+			info["skill"] = _bot_skill(k - 1, e)
+			info["skill_lv"] = _bot_skill_lv()
 		c.setup(track, BL.race_visual(b), info)
 		c.weather = track_def.get("weather", {})
 		builds.append(b)
@@ -252,7 +282,7 @@ func _physics_process(delta: float) -> void:
 	_collisions()
 	if autoplay and OS.get_cmdline_user_args().has("--debug-race") and int(t * 60.0) % 300 == 0:
 		for c in cars:
-			print("t=%.0f %s giro %d idx %.0f v %.0f stato %d uscite %d batt %.2f wob %.2f %s" % [t, c.car_name, c.lap, c.idx, c.v, c.state, c.out_count, c.battery, c.wobble, c.last_msg])
+			print("t=%.0f %s giro %d idx %.0f v %.0f stato %d uscite %d batt %.2f wob %.2f mossa %s %.2f %s" % [t, c.car_name, c.lap, c.idx, c.v, c.state, c.out_count, c.battery, c.wobble, c.skill, c.gauge, c.last_msg])
 	if autoplay and t > 400.0 and end_timer < 0.0:
 		end_timer = 0.01
 	if end_timer > 0.0:
@@ -388,9 +418,13 @@ func _update_view(_delta: float) -> void:
 	# cartello di cosa arriva: ponte, giro della morte, incrocio, cambio corsia
 	sign_label.text = _sign_text()
 	sign_label.modulate.a = 0.75 + 0.25 * sin(t * 6.0)
-	var full: bool = player.gauge >= 1.0
-	btn_special.ring = player.gauge
-	btn_special.text = Game.STYLES[player.style]["short"] if full else "%d%%" % int(player.gauge * 100.0)
+	var full: bool = player.special_ready()
+	if player.skill == "partenza":
+		btn_special.ring = clampf(player.start_ready_t / 3.5, 0.0, 1.0)
+		btn_special.text = "VIA!" if full else ""
+	else:
+		btn_special.ring = player.gauge
+		btn_special.text = Skills.name_of(player.skill).to_upper() if full else "%d%%" % int(player.gauge * 100.0)
 	btn_special.off = not full
 	btn_special.ready_glow = full and player.state == RaceCar.State.RUN
 	btn_boost.off = player.battery <= 0.02
@@ -474,13 +508,24 @@ func _sign_text() -> String:
 
 
 func _do_special() -> void:
-	if player.use_special():
-		_show_msg(Game.STYLES[player.style]["special"] + "!\n" + Game.STYLES[player.style]["move"], 1.8)
-		_pop(Game.STYLES[player.style]["special"] + "!", Vector2(get_viewport().get_visible_rect().size.x * 0.5, 230), player.special_color(), 1.6)
+	if player.use_special(cars):
+		var nm := Skills.name_of(player.skill).to_upper()
+		var hint := ""
+		if player.skill == "varco":
+			hint = "\nScorri il dito: passi nel buco nero"
+		elif player.skill == "ali":
+			hint = "\nPronte per il prossimo salto"
+		_show_msg(nm + "!" + hint, 1.6)
+		_pop(nm + "!", Vector2(get_viewport().get_visible_rect().size.x * 0.5, 230), player.special_color(), 1.6)
 		if sfx:
 			sfx.play("cheer", 1.2)
 	elif player.state == RaceCar.State.RUN:
-		_show_msg("La mossa non è ancora carica:\nsi riempie da sola mentre corri", 1.4)
+		var why := "La mossa non è ancora carica:\nsi riempie da sola mentre corri"
+		if player.skill == "partenza":
+			why = "Partenza lampo: si usa subito dopo il via\no dopo un'uscita di pista"
+		elif player.last_msg.begins_with("Nessuno"):
+			why = player.last_msg
+		_show_msg(why, 1.4)
 		if sfx:
 			sfx.play("bad")
 
@@ -630,7 +675,7 @@ func _build_hud() -> void:
 
 	btn_brake = _hud_button("FRENO", "freno", "brake", 150, Color("ff4a3d"))
 	btn_boost = _hud_button("TURBO", "turbo", "boost", 160, Color("2fd36b"))
-	btn_special = _hud_button("", player.style, "special", 122, player.special_color())
+	btn_special = _hud_button("", player.skill, "special", 122, player.special_color())
 	var w: Dictionary = track_def.get("weather", {})
 	var strength: float = float(w.get("wind", 0.0)) + float(w.get("gust", 0.0))
 	wind_gauge = Hud.WindGauge.new()
@@ -858,6 +903,22 @@ func _update_sound() -> void:
 ## Avversari su misura: le loro statistiche si avvicinano a quelle della tua macchina
 ## (tengono un po' del loro carattere), poi ricevono un margine che cresce col tuo livello,
 ## col capitolo della Storia o col grado del Torneo. Uno dei tre è un po' più debole e uno un po' più forte.
+## Mossa degli avversari: secondo il carattere (e un po' di varietà tra un bot e l'altro).
+func _bot_skill(bot_i: int, e: Dictionary) -> String:
+	if e.has("skill"):
+		return str(e["skill"])
+	var by := {"aggressivo": ["onda", "razzo", "argano"], "prudente": ["ricarica", "fantasma", "ali"], "tecnico": ["artiglio", "corto", "varco"]}
+	var opts: Array = by.get(str(e.get("personality", "tecnico")), ["razzo"])
+	return str(opts[(bot_i + int(Game.story_done)) % opts.size()])
+
+
+## Livello delle mosse degli avversari: sale con la Storia e il tuo livello.
+func _bot_skill_lv() -> int:
+	if Game.mode == "tutorial":
+		return 1
+	return clampi(1 + int(Game.story_done) / 2 + Game.level_num() / 12, 1, Skills.MAX_LV)
+
+
 func _stronger(info: Dictionary, bot_i: int) -> Dictionary:
 	var out := info.duplicate(true)
 	var st: Dictionary = out["stats"]

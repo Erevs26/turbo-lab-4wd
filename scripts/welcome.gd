@@ -135,6 +135,9 @@ func _confirm() -> void:
 		return
 	Game.player_name = name_in.text.strip_edges()
 	Game.avatar = avatar
+	if Game.is_admin():
+		# account per le prove: tutto sbloccato, niente tutorial
+		Game.apply_admin()
 	Game.save_game()
 	# dopo il nome parte il tutorial: Mastro Volt aspetta nel garage
 	if not Game.tutorial_done:
